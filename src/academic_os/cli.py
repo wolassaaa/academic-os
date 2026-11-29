@@ -200,7 +200,10 @@ def main(argv=None):
                 report = weekly_report(core, days=args.days)
                 if args.save:
                     report['saved_to'] = str(save_markdown(core, report))
-                print(render_markdown(report) if args.markdown else json.dumps(report, ensure_ascii=False, indent=2))
+                text = render_markdown(report) if args.markdown else json.dumps(report, ensure_ascii=False, indent=2)
+                # A GBK console (Chinese Windows) cannot encode every character; degrade instead of failing the report.
+                encoding = getattr(sys.stdout, 'encoding', None) or 'utf-8'
+                print(text.encode(encoding, 'replace').decode(encoding))
                 return 0
             if args.command == 'token-revoke':
                 with core.db.transaction() as db:
