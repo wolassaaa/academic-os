@@ -231,6 +231,9 @@ class Core:
                 if "due_at" in normalized:
                     normalized["due_at"] = iso(normalized["due_at"])
                 previous = db.execute("SELECT * FROM source_records WHERE source=? AND source_id=?", (source, sid)).fetchone()
+                legacy = [str(value) for value in record.get("legacy_source_ids", []) if str(value) != sid]
+                if legacy:
+                    previous = self._adopt_legacy_identity(db, source, sid, previous, legacy) or previous
                 if previous and previous["document"] == dumps(normalized):
                     unchanged = self._get(db, previous['item_id'])
                     personal_status.initialize(unchanged)
@@ -299,6 +302,33 @@ class Core:
                 out.append(item)
         self.source_health(source, True, detail={"records": len(records)})
         return out
+
+    def _adopt_legacy_identity(self, db, source, sid, previous, legacy):
+        """#2: the same activity was stored under an old source ID. Keep that item (it carries the deadline,
+        schedule and history) under the new ID. A second item already on the new ID is retired only when the
+        owner never touched it; otherwise both stay and the conflict is audited."""
+        marks = ",".join("?" * len(legacy))
+        old = db.execute(f"SELECT * FROM source_records WHERE source=? AND source_id IN ({marks}) ORDER BY source_id LIMIT 1", (source, *legacy)).fetchone()
+        if old is None:
+            return None
+        if previous and previous["item_id"] == old["item_id"]:
+            db.execute(f"DELETE FROM source_records WHERE source=? AND source_id IN ({marks})", (source, *legacy))
+            return previous
+        if previous:
+            duplicate = self._get(db, previous["item_id"])
+            untouched = duplicate and not duplicate.get("personal_status") and not duplicate.get("scheduled_start") \
+                and duplicate["status"] not in {"completed", "submitted", "cancelled"}
+            if not untouched:
+                self.audit(db, "source:" + source, "item.identity_conflict", previous["item_id"], {"source_id": sid, "legacy_item": old["item_id"]})
+                return previous
+            duplicate.update(status="cancelled", superseded_by=old["item_id"], version=duplicate["version"] + 1, updated_at=utcnow())
+            self._put(db, duplicate)
+            db.execute("UPDATE notifications SET state='completed',lease_token=NULL,lease_until=NULL WHERE item_id=? AND state IN ('queued','failed','snoozed','sending','preview')", (duplicate["id"],))
+            self.audit(db, "source:" + source, "item.superseded", duplicate["id"], {"by": old["item_id"], "source_id": sid})
+        db.execute(f"DELETE FROM source_records WHERE source=? AND source_id IN (?,{marks})", (source, sid, *legacy))
+        db.execute("INSERT INTO source_records VALUES(?,?,?,?)", (source, sid, old["item_id"], old["document"]))
+        self.audit(db, "source:" + source, "item.identity_merge", old["item_id"], {"source_id": sid, "legacy": legacy})
+        return db.execute("SELECT * FROM source_records WHERE source=? AND source_id=?", (source, sid)).fetchone()
 
     def source_health(self, source, ok, error=None, detail=None):
         now = utcnow()

@@ -115,6 +115,7 @@ def collect_snapshot(config, *, client=None, budget_seconds=840):
     partial_functions = set()
     # Reconciliation (#3, #13): what each step read, per course, and what could not be turned into a record.
     steps, unresolved, contents_failed = {}, [], []
+    held_events, module_instances = {}, {}
     started = time.monotonic()
     if client is None:
         credentials = config.get("credentials", {})
@@ -210,6 +211,10 @@ def collect_snapshot(config, *, client=None, budget_seconds=840):
                                    "due_at": item.due_at.isoformat(), "reason": "action_event_without_module_identity"})
                 continue
             sid = f"moodle:activity:{parts[2]}:{cmid}"
+        elif len(parts) == 4 and parts[1] == "activity" and parts[3].isdigit():
+            # #2: an instance ID here, a module (cmid) ID in course contents. Resolve after contents are read.
+            held_events[(parts[2], int(parts[3]))] = item
+            continue
         else:
             sid = item.source_id
         records[sid] = {"source_id": sid, "title": item.title, "course": item.course, "kind": item.kind,
@@ -239,6 +244,8 @@ def collect_snapshot(config, *, client=None, budget_seconds=840):
                 if kind not in ASSESS_MODULES or type(cmid) is not int or not isinstance(module.get("name"), str):
                     continue
                 sid = f"moodle:activity:{kind}:{cmid}"
+                if type(module.get("instance")) is int:
+                    module_instances[(kind, module["instance"])] = cmid
                 if kind in {"assign", "quiz"} and type(module.get("instance")) is int:
                     index[(kind, cmid)] = module["instance"]
                 if sid not in records:
@@ -280,6 +287,30 @@ def collect_snapshot(config, *, client=None, budget_seconds=840):
         evidence = json.loads(record.get("evidence_text", "{}"))
         evidence["submission"] = value if value is not None else {"status": "unknown", "error": "read_failed"}
         record["evidence_text"] = _evidence(evidence)
+    for (kind, instance), item in sorted(held_events.items()):
+        legacy = f"moodle:activity:{kind}:{instance}"
+        cmid = module_instances.get((kind, instance))
+        if cmid is not None:
+            sid = f"moodle:activity:{kind}:{cmid}"
+            record = records.setdefault(sid, {"source_id": sid, "title": item.title, "course": item.course, "kind": item.kind,
+                                              "evidence_text": _evidence({})})
+            if not record.get("due_at"):
+                record.update(due_at=item.due_at.isoformat(), review_state="ready")
+            if not record.get("url"):
+                record["url"] = safe_evidence(item.url)
+            evidence = json.loads(record.get("evidence_text", "{}"))
+            evidence["action_event"] = {"instance": instance, "aliases": list(item.aliases)}
+            record["evidence_text"] = _evidence(evidence)
+            if legacy != sid:
+                # Earlier versions stored this activity under its instance ID; let ingest carry that item over.
+                record["legacy_source_ids"] = sorted(set(record.get("legacy_source_ids", [])) | {legacy})
+            continue
+        # No exact module mapping (e.g. contents failed): keep it separate, never merged by title. An instance
+        # number that collides with another activity's module ID gets its own namespace instead of a false merge.
+        sid = legacy if legacy not in records else f"moodle:instance:{kind}:{instance}"
+        records[sid] = {"source_id": sid, "title": item.title, "course": item.course, "kind": item.kind,
+                        "due_at": item.due_at.isoformat(), "url": safe_evidence(item.url),
+                        "evidence_text": _evidence({"source": "action_events", "aliases": list(item.aliases), "identity": "instance_unmapped"})}
     # Events resolved later through contents (module instance learned there) are not unresolved.
     known = {(kind, instance) for (kind, _), instance in index.items()}
     unresolved = [u for u in unresolved if (u["kind"], u["instance"]) not in known]
