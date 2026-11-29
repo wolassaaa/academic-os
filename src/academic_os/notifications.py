@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import hashlib
+import html
 import json
+import re
 import time
 from datetime import datetime, timezone
 
@@ -9,6 +11,55 @@ from .core import Conflict, identifier, utcnow
 from .db import dumps
 from . import personal_status
 from .mail_triage import formal, review_revision
+
+
+SUBMISSION_LABELS = {'submitted': '已提交', 'in_progress': '进行中', 'not_started': '未提交'}
+KIND_LABELS = {'assignment': '作业', 'quiz': '测验', 'exam': '考试', 'task': '任务', 'event': '活动'}
+
+
+def summary_text(value, limit=160):
+    """Plain-text requirement summary from Moodle HTML: tags dropped, entities decoded, whitespace folded."""
+    if not isinstance(value, str):
+        return ''
+    text = re.sub(r'\s+', ' ', html.unescape(re.sub(r'<[^>]+>', ' ', value))).strip()
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + '…'
+
+
+def moodle_context(core, item_id):
+    """Course-side facts for a reminder: school submission state, requirement summary and link (Moodle only)."""
+    with core.db.connect() as db:
+        row = db.execute("SELECT document FROM source_records WHERE source='moodle' AND item_id=? ORDER BY source_id LIMIT 1", (item_id,)).fetchone()
+    if not row:
+        return {}
+    document = json.loads(row[0])
+    try:
+        evidence = json.loads(document.get('evidence_text') or '{}')
+    except (TypeError, ValueError):
+        evidence = {}
+    activity = evidence.get('activity') if isinstance(evidence.get('activity'), dict) else {}
+    module = evidence.get('module') if isinstance(evidence.get('module'), dict) else {}
+    return {'submission': document.get('submission_status'), 'url': document.get('url') or module.get('url'),
+            'summary': summary_text(activity.get('intro') or module.get('description'))}
+
+
+def reminder_body(item, hours, context):
+    lines = []
+    if item.get('course'):
+        lines.append(f"课程：{item['course']} · {KIND_LABELS.get(item.get('kind'), '事项')}")
+    if hours >= 0:
+        lines.append(f"截止：{item['source_due_at']}（剩余 {hours:.1f} 小时）")
+    else:
+        lines.append(f"截止：{item['source_due_at']}（已逾期 {-hours:.1f} 小时）")
+    if context.get('submission'):
+        lines.append('学校提交状态：' + SUBMISSION_LABELS.get(context['submission'], '未能确认'))
+    else:
+        lines.append(f"状态：{item['status']}")
+    if context.get('summary'):
+        lines.append('要求：' + context['summary'])
+    if context.get('url'):
+        lines.append('链接：' + context['url'])
+    lines.append('请在工作台确认收到、稍后提醒或完成。')
+    return '\n'.join(lines)
 
 
 class Notifications:
@@ -168,7 +219,7 @@ class Notifications:
             mail_revision = review_revision(item)
             suffix = f':mail:{mail_revision}' if mail_revision else ''
             key = hashlib.sha256(f"{item['id']}:{item['source_due_at']}:{revision}:{level}{suffix}".encode()).hexdigest()
-            document = {"title": "学业提醒 · " + item["title"], "body": f"截止：{item['source_due_at']}\n状态：{item['status']}\n剩余：{hours:.1f} 小时\n请在工作台确认收到、稍后提醒或完成。", "level": level, "group_key": key, "source_due_at": item["source_due_at"], "deadline_revision": revision}
+            document = {"title": "学业提醒 · " + item["title"], "body": reminder_body(item, hours, moodle_context(self.core, item["id"])), "level": level, "group_key": key, "source_due_at": item["source_due_at"], "deadline_revision": revision}
             document['mail_review_revision'] = mail_revision
             self.queue("workbench", document, "workbench:" + key, item["id"])
             if self.core.settings.feishu.get("chat_id"):
