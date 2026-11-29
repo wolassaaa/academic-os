@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 import urllib.parse
 from collections.abc import Mapping
 
@@ -43,7 +44,8 @@ UrllibTransport = DirectTransport
 
 
 class MoodleClient:
-    def __init__(self, site_url: str, token: str, transport: object | None = None):
+    def __init__(self, site_url: str, token: str, transport: object | None = None, min_interval_seconds: float = 0.15,
+                 clock=time.monotonic, sleep=time.sleep):
         parsed = urllib.parse.urlparse(site_url)
         if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password or parsed.query or parsed.fragment:
             raise ValueError("site_url must be an HTTPS site URL")
@@ -51,6 +53,8 @@ class MoodleClient:
             raise ValueError("A Moodle token is required")
         self._endpoint = site_url.rstrip("/") + "/webservice/rest/server.php"
         self._token, self._transport = token, transport or DirectTransport()
+        # Space requests out: bursts of web-service calls trip some school firewalls into 502s (H3).
+        self._interval, self._clock, self._sleep, self._last = max(0.0, min_interval_seconds), clock, sleep, None
 
     def call(self, function: str, params: Mapping[str, object] | None = None) -> object:
         if function not in READ_ONLY_FUNCTIONS:
@@ -59,7 +63,14 @@ class MoodleClient:
             raise UnsafeFunctionError("Reserved Moodle parameters cannot be overridden")
         body: dict[str, object] = {"wstoken": self._token, "wsfunction": function, "moodlewsrestformat": "json"}
         body.update(params or {})
-        result = self._transport.post_form(self._endpoint, body, timeout_seconds=30)
+        if self._last is not None:
+            wait = self._interval - (self._clock() - self._last)
+            if wait > 0:
+                self._sleep(wait)
+        try:
+            result = self._transport.post_form(self._endpoint, body, timeout_seconds=30)
+        finally:
+            self._last = self._clock()
         if isinstance(result, Mapping) and "exception" in result:
             raise MoodleApiError(function, str(result.get("errorcode", "moodle_exception")))
         return result
