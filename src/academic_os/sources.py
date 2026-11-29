@@ -168,6 +168,8 @@ def collect_moodle(core):
     except json.JSONDecodeError:
         raise RuntimeError('moodle_collection_invalid_response') from None
     core.ingest("moodle", payload["records"])
+    from . import reconcile
+    reconcile.record(core, payload)
     if not payload.get("complete"):
         core.source_health("moodle", False, "moodle_incomplete_snapshot", {"records": len(payload["records"]), "errors": payload.get("errors", [])})
     return {"records": len(payload["records"]), "complete": bool(payload.get("complete"))}

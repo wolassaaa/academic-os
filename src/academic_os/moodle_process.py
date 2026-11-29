@@ -113,6 +113,8 @@ def baseline_records(path):
 def collect_snapshot(config, *, client=None, budget_seconds=840):
     errors, records = [], {}
     partial_functions = set()
+    # Reconciliation (#3, #13): what each step read, per course, and what could not be turned into a record.
+    steps, unresolved, contents_failed = {}, [], []
     started = time.monotonic()
     if client is None:
         credentials = config.get("credentials", {})
@@ -139,6 +141,8 @@ def collect_snapshot(config, *, client=None, budget_seconds=840):
         courses = []
     else:
         courses = read("core_enrol_get_users_courses", {"userid": site["userid"]}, list) or []
+    steps["site"] = {"ok": bool(site) and type(site.get("userid")) is int}
+    steps["courses"] = {"ok": bool(site) and "core_enrol_get_users_courses:read_failed" not in errors, "count": len(courses)}
     assigns = read("mod_assign_get_assignments")
     quizzes = read("mod_quiz_get_quizzes_by_courses")
     if assigns is not None and not isinstance(assigns.get("courses"), list):
@@ -169,6 +173,10 @@ def collect_snapshot(config, *, client=None, budget_seconds=840):
             instances[("quiz", entry["id"])] = entry["coursemodule"]
             raw_activities[("quiz", entry["coursemodule"])] = entry
 
+    steps["assignments"] = {"ok": assigns is not None and "mod_assign_get_assignments" not in partial_functions,
+                            "count": sum(1 for (kind, _) in raw_activities if kind == "assign")}
+    steps["quizzes"] = {"ok": quizzes is not None and "mod_quiz_get_quizzes_by_courses" not in partial_functions,
+                        "count": sum(1 for (kind, _) in raw_activities if kind == "quiz")}
     events, cursor, visited = [], None, set()
     for _ in range(1000):
         params = {"timesortfrom": 0, "limitnum": 50, "limittononsuspendedevents": 1}
@@ -189,13 +197,18 @@ def collect_snapshot(config, *, client=None, budget_seconds=840):
     else:
         errors.append("events:page_limit")
 
+    steps["action_events"] = {"ok": not any(e.startswith("events:") or e.startswith("core_calendar_get_action_events_by_timesort") for e in errors), "count": len(events)}
     for item in normalize_calendar_events({"events": events}, courses):
         # Action-event instance is an activity instance ID, not always a module ID.
         parts = item.source_id.split(":")
         if len(parts) == 4 and parts[2] in {"assign", "quiz"}:
             cmid = instances.get((parts[2], int(parts[3])))
             if cmid is None:
-                continue  # Dedicated lists/contents supply unambiguous module identities.
+                # Dedicated lists/contents supply unambiguous module identities; an event they do not
+                # explain is reported for reconciliation instead of being dropped silently.
+                unresolved.append({"kind": parts[2], "instance": int(parts[3]), "title": item.title, "course": item.course,
+                                   "due_at": item.due_at.isoformat(), "reason": "action_event_without_module_identity"})
+                continue
             sid = f"moodle:activity:{parts[2]}:{cmid}"
         else:
             sid = item.source_id
@@ -212,6 +225,8 @@ def collect_snapshot(config, *, client=None, budget_seconds=840):
             errors.append("course:invalid_shape")
             continue
         sections = read("core_course_get_contents", {"courseid": course["id"]}, list)
+        if sections is None:
+            contents_failed.append(course["id"])
         for section in sections or []:
             if not isinstance(section, dict) or not isinstance(section.get("modules"), list):
                 errors.append("contents:invalid_section")
@@ -265,13 +280,24 @@ def collect_snapshot(config, *, client=None, budget_seconds=840):
         evidence = json.loads(record.get("evidence_text", "{}"))
         evidence["submission"] = value if value is not None else {"status": "unknown", "error": "read_failed"}
         record["evidence_text"] = _evidence(evidence)
+    # Events resolved later through contents (module instance learned there) are not unresolved.
+    known = {(kind, instance) for (kind, _), instance in index.items()}
+    unresolved = [u for u in unresolved if (u["kind"], u["instance"]) not in known]
+    steps["contents"] = {"ok": not contents_failed, "count": len(courses) - len(contents_failed), "failed_course_ids": contents_failed}
+    tally = {}
+    for record in records.values():
+        tally[record.get("submission_status", "unknown")] = tally.get(record.get("submission_status", "unknown"), 0) + 1
+    steps["submission"] = {"ok": not any(e.startswith("submission:") or e.endswith("get_submission_status:read_failed") or e.endswith("get_user_attempts:read_failed") for e in errors), "counts": tally}
     if config.get("baseline_path"):
         try:
             for record in baseline_records(config["baseline_path"]):
                 records[record["source_id"]] = record
         except Exception:  # noqa: BLE001 - report baseline failure without private file contents
             errors.append("baseline:read_failed")
-    return {"complete": not errors, "records": list(records.values()), "errors": sorted(set(errors))}
+    course_rows = [{"course_id": c["id"], "name": c.get("fullname", ""), "contents_ok": c["id"] not in contents_failed}
+                   for c in courses if isinstance(c, dict) and type(c.get("id")) is int]
+    return {"complete": not errors, "records": list(records.values()), "errors": sorted(set(errors)),
+            "reconcile": {"steps": steps, "courses": course_rows, "unresolved": unresolved}}
 
 
 def main():
