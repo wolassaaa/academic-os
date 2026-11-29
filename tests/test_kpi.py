@@ -139,3 +139,19 @@ def test_cli_prints_json_and_saves_markdown(tmp_path, capsys):
     assert report['window_days'] == 7 and report['saved_to'].endswith('.md')
     assert cli.main(['--config', str(config), 'kpi', '--markdown']) == 0
     assert capsys.readouterr().out.startswith('# Academic OS KPI 周报')
+
+
+def test_cli_survives_a_gbk_console(tmp_path, monkeypatch):
+    import io
+    import sys
+    config = tmp_path / 'config.json'
+    Settings(data_dir=tmp_path / 'data', secure_cookies=False).save(config)
+    core = Core(Database(Settings(data_dir=tmp_path / 'data').database_path), Settings(data_dir=tmp_path / 'data'))
+    core.source_health('calendar:🎄', True)  # a character GBK cannot encode
+    raw = io.BytesIO()
+    monkeypatch.setattr(sys, 'stdout', io.TextIOWrapper(raw, encoding='gbk'))
+    assert cli.main(['--config', str(config), 'kpi', '--markdown', '--save']) == 0
+    sys.stdout.flush()
+    assert 'KPI 周报'.encode('gbk') in raw.getvalue()
+    saved = next((tmp_path / 'data' / 'exports').glob('kpi-*.md')).read_text(encoding='utf-8')
+    assert '🎄' in saved  # the file keeps full UTF-8

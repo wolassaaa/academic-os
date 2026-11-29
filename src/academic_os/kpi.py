@@ -134,7 +134,7 @@ LABELS = {
     'H3_sync_success_rate': 'H3 同步成功率', 'H4_agent_heartbeat': 'H4 Hermes 心跳', 'H5_duplicate_calendar_events': 'H5 重复日历事件',
     'H6_stale_sources': 'H6 过期来源',
 }
-VERDICTS = {'pass': '✅ 达标', 'fail': '❌ 未达标', 'no_data': '— 无数据'}
+VERDICTS = {'pass': '达标', 'fail': '未达标', 'no_data': '无数据'}  # plain text: Chinese Windows consoles are GBK
 
 
 def render_markdown(report):
