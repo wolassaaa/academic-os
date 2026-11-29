@@ -13,6 +13,7 @@ from .mail_triage import formal
 
 ACTIVE = {'pending', 'in_progress', 'unknown'}
 TARGETS = {
+    'R2_moodle_coverage': 0.98,
     'R3_push_latency_p95_seconds': 600,
     'R4_mail_candidate_precision': 0.60,
     'R5_plan_coverage': 0.80,
@@ -84,8 +85,17 @@ def weekly_report(core, now=None, days=7):
     else:
         kpis['R5_plan_coverage'] = not_measured('no open formal items due in the next 7 days')
 
-    for key, reason in (('R1_missed_deadlines', 'needs the Moodle reconciliation report (week 1, #13) and your own log'),
-                        ('R2_moodle_coverage', 'needs the Moodle reconciliation report (week 1, #13)'),
+    from . import reconcile
+    report = reconcile.latest(core)
+    if report and report.get('coverage') is not None and (moment(report.get('generated_at')) or start) >= start:
+        coverage = report['coverage']
+        kpis['R2_moodle_coverage'] = {'value': coverage, 'listed': report['listed'], 'in_academic_os': report['in_academic_os'],
+                                      'missing': len(report['missing']), 'snapshot_complete': report['complete'], 'as_of': report['generated_at'],
+                                      'target': TARGETS['R2_moodle_coverage'], 'verdict': verdict(coverage, TARGETS['R2_moodle_coverage']),
+                                      'note': 'collector self-check; spot-check a few courses on the Moodle site'}
+    else:
+        kpis['R2_moodle_coverage'] = not_measured('no Moodle reconciliation in the window (needs a Moodle sync)')
+    for key, reason in (('R1_missed_deadlines', 'needs your own log of missed deadlines alongside R2'),
                         ('R6_daily_use', 'no per-day board/briefing history is stored yet'),
                         ('R7_study_block_completion', 'study blocks are not tracked separately until planner v2 (week 2, #14)'),
                         ('H2_availability', 'only the latest heartbeat is stored, not its history'),
@@ -147,7 +157,7 @@ def render_markdown(report):
             lines.append(f"| {label} | 未测量 | | — | {entry['reason']} |")
             continue
         value = entry.get('value', '')
-        if isinstance(value, float) and value <= 1 and key in {'R4_mail_candidate_precision', 'R5_plan_coverage'}:
+        if isinstance(value, float) and value <= 1 and key in {'R2_moodle_coverage', 'R4_mail_candidate_precision', 'R5_plan_coverage'}:
             value = f'{value:.0%}'
         target = entry.get('target', '')
         if isinstance(target, float) and target <= 1:

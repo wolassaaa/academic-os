@@ -146,6 +146,18 @@ def build_server(proxy, allow_confirm=False, **settings):
         return proxy.request('GET', f'/kpi?days={int(days)}')
 
     @server.tool()
+    def weekly_digest() -> dict:
+        """One call for proactive pushes: open items bucketed overdue / due within 72 h / within 7 days, with days remaining,
+        Moodle submission state (submitted / in_progress / not_started / unknown), a 'missing' list (overdue and not
+        submitted) and the latest Moodle reconciliation summary."""
+        return proxy.request('GET', '/digest/weekly')
+
+    @server.tool()
+    def moodle_reconciliation() -> dict:
+        """Latest Moodle reconciliation: per-step counts, per-course activities vs Academic OS, and missing activities with reasons."""
+        return proxy.request('GET', '/moodle/reconciliation')
+
+    @server.tool()
     def list_items(view: str = 'all', tag_ids: list[str] | None = None) -> list | dict:
         """Read academic items with evidence, status, versions and deadlines."""
         from urllib.parse import urlencode

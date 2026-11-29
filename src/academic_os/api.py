@@ -421,6 +421,18 @@ def create_app(core, remote=False, config_path=None, connections=None):
         from .kpi import weekly_report
         return weekly_report(core, days=days)
 
+    @app.get("/api/v1/moodle/reconciliation")
+    def moodle_reconciliation(request: Request):
+        principal(request)
+        from .reconcile import latest
+        return latest(core) or {"status": "not_available", "reason": "no Moodle sync has recorded a reconciliation yet"}
+
+    @app.get("/api/v1/digest/weekly")
+    def weekly_digest(request: Request):
+        principal(request)
+        from .reconcile import weekly_digest
+        return weekly_digest(core)
+
     @app.get("/api/v1/items")
     def items(request: Request, view: str = 'all', tag: list[str] = Query(default=[])):
         principal(request)
