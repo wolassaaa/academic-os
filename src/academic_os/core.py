@@ -9,7 +9,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from .db import dumps
-from . import personal_status
+from . import history, personal_status
 from .mail_triage import annotate, formal, invalidate_pending_due, linked_items, migrate, pure_mail, review_state
 
 
@@ -335,6 +335,7 @@ class Core:
         with self.db.transaction() as db:
             old = db.execute("SELECT last_success FROM sources WHERE id=?", (source,)).fetchone()
             db.execute("INSERT OR REPLACE INTO sources VALUES(?,?,?,?,?,?)", (source, "ok" if ok else "error", now if ok else (old[0] if old else None), now, error, dumps(detail or {})))
+            history.record_source_run(db, source, ok)
 
     def health(self):
         with self.db.connect() as db:

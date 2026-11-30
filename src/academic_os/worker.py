@@ -8,6 +8,7 @@ import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from . import history
 from .calendars import CalendarSync
 from .core import identifier, utcnow
 from .db import dumps
@@ -102,6 +103,7 @@ class Worker:
             if result.rowcount != 1:
                 return False
             db.execute("INSERT OR REPLACE INTO meta VALUES('heartbeat',?)", (dumps(utcnow()),))
+            history.record_uptime(db)
             db.execute("UPDATE jobs SET lease_until=? WHERE status='running' AND lease_token LIKE ?", (time.time() + self.core.settings.lease_seconds, self.owner + ":%"))
         return True
 

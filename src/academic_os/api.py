@@ -14,6 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse, HTMLResponse, PlainTex
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
+from . import history
 from .calendars import calendar_busy
 from .core import Conflict, utcnow
 from .db import dumps
@@ -162,6 +163,7 @@ def create_app(core, remote=False, config_path=None, connections=None):
             scopes = auth.token_scopes(request.headers["authorization"][7:])
             if scope not in scopes:
                 raise HTTPException(403 if scopes else 401, "Insufficient token scope")
+            history.record_usage(core, "agent")
             return "agent"
         token = request.cookies.get(cookie)
         user = auth.session(token, remote)
@@ -171,6 +173,7 @@ def create_app(core, remote=False, config_path=None, connections=None):
             expected = hashlib.sha256((token + ":csrf").encode()).hexdigest()
             if not hmac.compare_digest(request.headers.get("x-csrf-token", ""), expected):
                 raise HTTPException(403, "CSRF token required")
+        history.record_usage(core, "board")  # R6: a signed-in owner request on this day
         return user
 
     def key(value):

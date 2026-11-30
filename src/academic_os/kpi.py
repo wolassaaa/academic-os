@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+from . import history
 from .core import moment
 from .mail_triage import formal
 
@@ -17,6 +18,10 @@ TARGETS = {
     'R3_push_latency_p95_seconds': 600,
     'R4_mail_candidate_precision': 0.60,
     'R5_plan_coverage': 0.80,
+    'R1_missed_deadlines': 0,
+    'R6_daily_use_days_per_week': 6,
+    'H2_availability': 0.99,
+    'H3_sync_success_rate': 0.95,
     'H1_reauthorizations': 0,
     'H5_duplicate_calendar_events': 0,
     'H6_stale_sources': 0,
@@ -50,6 +55,9 @@ def weekly_report(core, now=None, days=7):
             "WHERE (unique_key LIKE 'agent-stale:workbench:%' OR unique_key LIKE 'agent-stuck:workbench:%') AND created_at>=? GROUP BY 1", (since,)).fetchall())
         duplicates = db.execute(
             "SELECT COUNT(*) FROM (SELECT item_id FROM calendar_mappings GROUP BY item_id,provider,calendar_id HAVING COUNT(*)>1)").fetchone()[0]
+        runs = history.source_success(db, start)
+        uptime = history.availability(db, start, now)
+        used = history.usage_days(db, history.local_day(core, now - timedelta(days=days - 1)), history.local_day(core, now))
     kpis = {}
 
     # R3: mail collected → acknowledged by Hermes (the consumer the plan pushes through).
@@ -95,12 +103,25 @@ def weekly_report(core, now=None, days=7):
                                       'note': 'collector self-check; spot-check a few courses on the Moodle site'}
     else:
         kpis['R2_moodle_coverage'] = not_measured('no Moodle reconciliation in the window (needs a Moodle sync)')
-    for key, reason in (('R1_missed_deadlines', 'needs your own log of missed deadlines alongside R2'),
-                        ('R6_daily_use', 'no per-day board/briefing history is stored yet'),
-                        ('R7_study_block_completion', 'study blocks are not tracked separately until planner v2 (week 2, #14)'),
-                        ('H2_availability', 'only the latest heartbeat is stored, not its history'),
-                        ('H3_sync_success_rate', 'sources keep only their latest result, not per-run history')):
-        kpis[key] = not_measured(reason)
+    kpis['R1_missed_deadlines'] = missed_deadlines(core, start, now)
+    kpis['R6_daily_use'] = daily_use(used, days)
+    kpis['R7_study_block_completion'] = not_measured('study blocks are not tracked separately until planner v2 (week 2, #14)')
+
+    # H2: minutes the worker heartbeat was seen ÷ minutes since the first one in the window.
+    if uptime:
+        share = round(uptime['up_minutes'] / uptime['window_minutes'], 4)
+        kpis['H2_availability'] = {'value': share, **uptime, 'target': TARGETS['H2_availability'], 'verdict': verdict(share, TARGETS['H2_availability'])}
+    else:
+        kpis['H2_availability'] = not_measured('no worker heartbeat recorded in the window (history starts with this version)')
+
+    # H3: successful sync attempts ÷ all attempts, over every source.
+    attempts = sum(r['runs'] for r in runs.values())
+    if attempts:
+        rate = round(sum(r['ok'] for r in runs.values()) / attempts, 4)
+        kpis['H3_sync_success_rate'] = {'value': rate, 'runs': attempts, 'by_source': runs,
+                                        'target': TARGETS['H3_sync_success_rate'], 'verdict': verdict(rate, TARGETS['H3_sync_success_rate'])}
+    else:
+        kpis['H3_sync_success_rate'] = not_measured('no sync attempts recorded in the window (history starts with this version)')
 
     states = health['authorizations']
     kpis['H1_reauthorizations'] = {'value': auth_alerts, 'current': {s['account_id']: s['state'] for s in states},
@@ -114,6 +135,32 @@ def weekly_report(core, now=None, days=7):
                                 'target': 0, 'verdict': verdict(len(stale), 0, False) if health['sources'] else 'no_data'}
     return {'window_days': days, 'from': since, 'to': now.isoformat(), 'generated_at': now.isoformat(),
             'mode': health['mode'], 'worker_online': health['worker_online'], 'kpis': kpis}
+
+
+def missed_deadlines(core, start, now):
+    """R1 candidates: formal items whose deadline passed inside the window while still open (not completed,
+    not submitted at school). The owner confirms each one; an item done offline shows up here too."""
+    missed = [i for i in core.list_items() if formal(i) and i['status'] not in {'completed', 'submitted', 'cancelled'}
+              and not i.get('calendar_deleted') and (due := moment(i.get('source_due_at'))) and start <= due < now]
+    if not missed and not core.list_items():
+        return not_measured('no items yet')
+    missed.sort(key=lambda i: i['source_due_at'])
+    return {'value': len(missed), 'candidates': [{'id': i['id'], 'title': i.get('title'), 'course': i.get('course'), 'due_at': i['source_due_at'],
+                                                  'status': i['status']} for i in missed],
+            'target': TARGETS['R1_missed_deadlines'], 'verdict': verdict(len(missed), TARGETS['R1_missed_deadlines'], False),
+            'note': 'candidates: past due and still open; confirm each (some may be done but not marked)'}
+
+
+def daily_use(used, days):
+    """R6: days in the window with a signed-in board request. Hermes (token) access is listed, not counted."""
+    board = sorted(day for day, channels in used.items() if 'board' in channels)
+    agent = sorted(day for day, channels in used.items() if 'agent' in channels)
+    if not used:
+        return not_measured('no usage recorded in the window (history starts with this version)')
+    target = round(TARGETS['R6_daily_use_days_per_week'] * days / 7, 1)
+    return {'value': len(board), 'days_in_window': days, 'board_days': board, 'agent_days': agent,
+            'target': target, 'verdict': verdict(len(board), target),
+            'note': 'a day counts when the signed-in board made a request; an open, auto-refreshing tab also counts'}
 
 
 def unplaced_reasons(core, now, item_ids):
