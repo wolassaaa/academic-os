@@ -262,7 +262,7 @@ class CalendarSync:
                             continue
                         self.feishu.delete_event(target, old["event_id"])
                     with self.core.db.transaction() as db:
-                        db.execute("UPDATE calendar_mappings SET document=? WHERE provider='feishu' AND calendar_id=? AND event_id=?", (dumps({"hash": digest, "deleted": True}), target, old["event_id"]))
+                        db.execute("UPDATE calendar_mappings SET document=? WHERE provider='feishu' AND calendar_id=? AND event_id=?", (dumps({"hash": digest, "deleted": True, "generation": previous.get("generation", 0)}), target, old["event_id"]))
                 continue
             start, end = event.get("start", {}), event.get("end", {})
             if start.get("date"):
@@ -275,15 +275,27 @@ class CalendarSync:
             body = {"summary": event.get("summary", "(无标题)"), "description": "Google 单向镜像；请在 Google / Apple 日历或 Academic OS 调整。\n" + event.get("description", ""), "start_time": start_body, "end_time": end_body}
             body["free_busy_status"] = "free" if event.get("transparency") == "transparent" else "busy"
             body["need_notification"] = False
+            # #1: a mirror deleted earlier (cancelled, or dropped from the window) is gone at Feishu; PATCHing its ID
+            # returns 404. Re-create it under a new generation so the idempotency key differs from the original
+            # create, while a retry of this same re-creation reuses the same key.
+            recreate = bool(old) and bool(previous.get("deleted"))
+            generation = previous.get("generation", 0) + (1 if recreate else 0)
+            key = hashlib.sha256((identity + (f":{generation}" if generation else "")).encode()).hexdigest()
+            live_id = old["event_id"] if old and not recreate else None
             with self.core.configuration_lock:
                 if (row['provider'], row['calendar_id']) not in active_calendars(self.core):
                     continue
-                result = self.feishu.mirror_event(target, body, old["event_id"] if old else None, hashlib.sha256(identity.encode()).hexdigest())
-            event_id = result.get("event_id") or (old["event_id"] if old else None)
+                result = self.feishu.mirror_event(target, body, live_id, key)
+            event_id = result.get("event_id") or live_id
             if not event_id:
                 raise RuntimeError("feishu_missing_event_id")
+            document = {"hash": digest, "last_success": utcnow(), "managed_instance": bool(row.get("managed_instance"))}
+            if generation:
+                document["generation"] = generation
             with self.core.db.transaction() as db:
-                db.execute("INSERT OR REPLACE INTO calendar_mappings VALUES('feishu',?,?,?,?)", (target, event_id, identity, dumps({"hash": digest, "last_success": utcnow(), "managed_instance": bool(row.get("managed_instance"))})))
+                if old and old["event_id"] != event_id:
+                    db.execute("DELETE FROM calendar_mappings WHERE provider='feishu' AND calendar_id=? AND event_id=?", (target, old["event_id"]))
+                db.execute("INSERT OR REPLACE INTO calendar_mappings VALUES('feishu',?,?,?,?)", (target, event_id, identity, dumps(document)))
             changed += 1
         self.core.source_health("calendar:feishu_mirror", True, detail={"changed": changed})
         return {"changed": changed, "legacy_adoption": adoption}
