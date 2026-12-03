@@ -171,6 +171,7 @@ class Worker:
         return result
 
     def periodic(self):
+        self.core.advance_study_blocks()
         now = time.time()
         for kind in ("sources_sync", "calendar_sync"):
             if kind in self.handlers:

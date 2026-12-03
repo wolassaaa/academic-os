@@ -30,6 +30,23 @@ def moment(value):
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
+def clean_blocks(blocks):
+    """Study blocks of one item: 2–20 positive, ordered, non-overlapping intervals."""
+    if not isinstance(blocks, list) or not 2 <= len(blocks) <= 20:
+        raise ValueError("blocks must list 2–20 study blocks")
+    clean = []
+    for block in blocks:
+        if not isinstance(block, dict) or set(block) != {"start", "end"}:
+            raise ValueError("Each study block requires start and end")
+        start, end = iso(block["start"]), iso(block["end"])
+        if not start or not end or end <= start:
+            raise ValueError("A positive, timezone-aware study block is required")
+        if clean and start < clean[-1]["end"]:
+            raise ValueError("Study blocks must be ordered and must not overlap")
+        clean.append({"start": start, "end": end})
+    return clean
+
+
 def iso(value):
     if not value:
         return None
@@ -536,8 +553,8 @@ class Core:
         clean = []
         seen = set()
         for change in changes:
-            if not isinstance(change, dict) or set(change) != {"item_id", "expected_version", "start", "end"}:
-                raise ValueError("Each change requires item_id, expected_version, start and end")
+            if not isinstance(change, dict) or not {"item_id", "expected_version", "start", "end"} <= set(change) <= {"item_id", "expected_version", "start", "end", "blocks"}:
+                raise ValueError("Each change requires item_id, expected_version, start and end (and optional blocks)")
             if not isinstance(change["item_id"], str) or type(change["expected_version"]) is not int or change["expected_version"] < 1:
                 raise ValueError("Invalid item identity or version")
             if change["item_id"] in seen:
@@ -546,7 +563,12 @@ class Core:
             start, end = iso(change.get("start")), iso(change.get("end"))
             if not start or not end or end <= start:
                 raise ValueError("A positive, timezone-aware schedule is required")
-            clean.append({"item_id": change["item_id"], "expected_version": change["expected_version"], "start": start, "end": end})
+            entry = {"item_id": change["item_id"], "expected_version": change["expected_version"], "start": start, "end": end}
+            if change.get("blocks"):
+                entry["blocks"] = clean_blocks(change["blocks"])
+                if (entry["blocks"][0]["start"], entry["blocks"][0]["end"]) != (start, end):
+                    raise ValueError("start and end must be the first study block")
+            clean.append(entry)
         with self.db.transaction() as db:
             fp, replay = self._operation(db, "draft:" + key, clean)
             if replay:
@@ -562,6 +584,29 @@ class Core:
             db.execute("INSERT INTO operations VALUES(?,?,?)", ("draft:" + key, fp, dumps(result)))
             self.audit(db, actor, "draft.create", result["id"], {"changes": len(clean)})
         return result
+
+    def advance_study_blocks(self, now=None):
+        """An item's calendar event shows its current study block. When that block is over and the item is still
+        open, move the schedule to the next block and push it to the calendar. Returns the item IDs moved."""
+        now = now or datetime.now(timezone.utc)
+        moved = []
+        with self.db.transaction() as db:
+            for row in db.execute("SELECT document FROM items").fetchall():
+                item = json.loads(row[0])
+                blocks = item.get("study_blocks")
+                if not blocks or item["status"] not in {"pending", "in_progress", "unknown"} or not item.get("scheduled_end") or item.get("calendar_deleted"):
+                    continue
+                if datetime.fromisoformat(item["scheduled_end"]) > now:
+                    continue
+                upcoming = next((b for b in blocks if datetime.fromisoformat(b["end"]) > now and b["start"] >= item["scheduled_end"]), None)
+                if not upcoming:
+                    continue
+                item.update(scheduled_start=upcoming["start"], scheduled_end=upcoming["end"], version=item["version"] + 1, updated_at=utcnow())
+                self._put(db, item)
+                self._enqueue(db, "calendar_push", {"item_id": item["id"], "version": item["version"]}, f"calendar:{item['id']}:{item['version']}")
+                self.audit(db, "system", "item.next_study_block", item["id"], {"start": upcoming["start"]})
+                moved.append(item["id"])
+        return moved
 
     def list_drafts(self):
         with self.db.connect() as db:
@@ -587,11 +632,16 @@ class Core:
                     raise Conflict("item_version_changed")
                 if item["status"] in {"completed", "submitted", "cancelled"}:
                     raise Conflict("item_already_closed")
-                if item["source_due_at"] and change["end"] > item["source_due_at"]:
+                last_end = change["blocks"][-1]["end"] if change.get("blocks") else change["end"]
+                if item["source_due_at"] and last_end > item["source_due_at"]:
                     raise Conflict("schedule_after_deadline")
             jobs = []
             for item, change in zip(items, draft["changes"]):
                 item.update(scheduled_start=change["start"], scheduled_end=change["end"], calendar_deleted=False, version=item["version"] + 1, updated_at=utcnow())
+                if change.get("blocks"):
+                    item["study_blocks"] = change["blocks"]  # the calendar shows the current block; see advance_study_blocks
+                else:
+                    item.pop("study_blocks", None)
                 self._put(db, item)
                 jobs.append(self._enqueue(db, "calendar_push", {"item_id": item["id"], "version": item["version"]}, f"calendar:{item['id']}:{item['version']}"))
             db.execute("UPDATE drafts SET state='confirmed' WHERE id=?", (draft_id,))
@@ -614,7 +664,7 @@ class Core:
                         raise Conflict("calendar_snapshot_stale; sync calendars before confirming")
         ids = {c["item_id"] for c in changes}
         earliest = min(datetime.fromisoformat(c["start"]) for c in changes)
-        latest = max(datetime.fromisoformat(c["end"]) for c in changes)
+        latest = max(datetime.fromisoformat((c.get("blocks") or [c])[-1]["end"]) for c in changes)
         days = (latest - earliest).days + 2
         if days > 366:
             raise ValueError("A draft may span at most one year")
@@ -622,12 +672,14 @@ class Core:
         for row in db.execute("SELECT document FROM items"):
             item = json.loads(row[0])
             if item["id"] not in ids and item.get("scheduled_start") and item["status"] not in {"completed", "submitted", "cancelled"}:
-                busy.append({"start": item["scheduled_start"], "end": item["scheduled_end"]})
+                from .planner import item_blocks
+                busy.extend({"start": a.isoformat(), "end": b.isoformat()} for a, b in item_blocks(item))
         for change in changes:
-            a, b = datetime.fromisoformat(change["start"]), datetime.fromisoformat(change["end"])
-            if any(a < datetime.fromisoformat(slot["end"]) and b > datetime.fromisoformat(slot["start"]) for slot in busy):
-                raise Conflict("schedule_overlap; refresh and adjust the draft")
-            busy.append(change)
+            for block in change.get("blocks") or [change]:
+                a, b = datetime.fromisoformat(block["start"]), datetime.fromisoformat(block["end"])
+                if any(a < datetime.fromisoformat(slot["end"]) and b > datetime.fromisoformat(slot["start"]) for slot in busy):
+                    raise Conflict("schedule_overlap; refresh and adjust the draft")
+                busy.append({"start": block["start"], "end": block["end"]})
 
     @staticmethod
     def _enqueue(db, kind, payload, unique_key):

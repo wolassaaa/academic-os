@@ -37,6 +37,7 @@ class Settings:
     local_sources: dict = field(default_factory=dict)
     availability: dict = field(default_factory=lambda: {"weekdays": [0, 1, 2, 3, 4, 5, 6], "start": "09:00", "end": "21:00", "block_minutes": 60})
     model: dict = field(default_factory=lambda: {"enabled": False, "provider": None, "timeout_seconds": 30})
+    planner: dict = field(default_factory=dict)  # planner v2 options; see planner.DEFAULTS
 
     def __post_init__(self):
         self.data_dir = Path(self.data_dir).resolve()
@@ -65,6 +66,8 @@ class Settings:
             raise ValueError("Availability must start before it ends on the same day")
         if not set(self.availability["weekdays"]) <= set(range(7)):
             raise ValueError("Weekdays must be 0–6")
+        from .planner import validate as validate_planner
+        validate_planner(self.planner)
         account_ids = [account["id"] for account in self.google_accounts]
         if len(account_ids) != len(set(account_ids)):
             raise ValueError("Google account IDs must be unique")

@@ -105,7 +105,7 @@ def weekly_report(core, now=None, days=7):
         kpis['R2_moodle_coverage'] = not_measured('no Moodle reconciliation in the window (needs a Moodle sync)')
     kpis['R1_missed_deadlines'] = missed_deadlines(core, start, now)
     kpis['R6_daily_use'] = daily_use(used, days)
-    kpis['R7_study_block_completion'] = not_measured('study blocks are not tracked separately until planner v2 (week 2, #14)')
+    kpis['R7_study_block_completion'] = not_measured('planner v2 stores study blocks; a per-block done check-in arrives with the morning brief (week 3, #15)')
 
     # H2: minutes the worker heartbeat was seen ÷ minutes since the first one in the window.
     if uptime:
