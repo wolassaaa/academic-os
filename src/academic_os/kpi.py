@@ -22,6 +22,7 @@ TARGETS = {
     'R6_daily_use_days_per_week': 6,
     'H2_availability': 0.99,
     'H3_sync_success_rate': 0.95,
+    'R7_study_block_completion': 0.60,
     'H1_reauthorizations': 0,
     'H5_duplicate_calendar_events': 0,
     'H6_stale_sources': 0,
@@ -105,7 +106,15 @@ def weekly_report(core, now=None, days=7):
         kpis['R2_moodle_coverage'] = not_measured('no Moodle reconciliation in the window (needs a Moodle sync)')
     kpis['R1_missed_deadlines'] = missed_deadlines(core, start, now)
     kpis['R6_daily_use'] = daily_use(used, days)
-    kpis['R7_study_block_completion'] = not_measured('planner v2 stores study blocks; a per-block done check-in arrives with the morning brief (week 3, #15)')
+    from .brief import block_completion
+    blocks = block_completion(core.list_items(), start, now)
+    if blocks['blocks']:
+        rate = round(blocks['done'] / blocks['blocks'], 3)
+        kpis['R7_study_block_completion'] = {'value': rate, 'done': blocks['done'], 'blocks': blocks['blocks'], 'unanswered': len(blocks['unanswered']),
+                                             'target': TARGETS['R7_study_block_completion'], 'verdict': verdict(rate, TARGETS['R7_study_block_completion']),
+                                             'note': 'done = checked in as done, or the item was completed/submitted; unanswered counts as not done'}
+    else:
+        kpis['R7_study_block_completion'] = not_measured('no study block ended in the window')
 
     # H2: minutes the worker heartbeat was seen ÷ minutes since the first one in the window.
     if uptime:
