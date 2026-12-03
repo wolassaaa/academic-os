@@ -62,14 +62,16 @@ def weekly_report(core, now=None, days=7):
 
     # R3: mail collected → acknowledged by Hermes (the consumer the plan pushes through).
     consumption = health['latency']['consumption']
-    agent = consumption.get('hermes') or (next(iter(consumption.values())) if consumption else None)
-    if agent and agent['count']:
+    measured = {name: value for name, value in consumption.items() if value.get('count')}
+    consumer = 'hermes' if 'hermes' in measured else max(measured, key=lambda n: measured[n]['count'], default=None)
+    agent = measured.get(consumer)
+    if agent:
         p95 = agent['p95_seconds']
-        kpis['R3_push_latency_p95_seconds'] = {'value': p95, 'samples': agent['count'], 'collection_p95_seconds': health['latency']['collection']['p95_seconds'],
+        kpis['R3_push_latency_p95_seconds'] = {'value': p95, 'samples': agent['count'], 'consumer': consumer, 'collection_p95_seconds': health['latency']['collection']['p95_seconds'],
                                                'target': TARGETS['R3_push_latency_p95_seconds'], 'verdict': verdict(p95, TARGETS['R3_push_latency_p95_seconds'], False),
                                                'note': 'collected→acknowledged; add the collection stage for arrival→push'}
     else:
-        kpis['R3_push_latency_p95_seconds'] = not_measured('no Hermes acknowledgements in the latency window')
+        kpis['R3_push_latency_p95_seconds'] = not_measured('no agent acknowledgements (mail_feed consumer) in the latency window')
 
     # R4: of the mail candidates reviewed in the window, how many became to-dos.
     confirmed, ignored = reviews.get('mail.confirm', 0), reviews.get('mail.ignore', 0)
