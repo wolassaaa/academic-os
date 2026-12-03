@@ -598,7 +598,7 @@ def create_app(core, remote=False, config_path=None, connections=None):
                 return replay
             result = generate_plan(core.list_items(), calendar_busy(core) + local_busy(core), core.settings, days=payload.days)
             if result["changes"]:
-                result["draft"] = core.create_draft(result["changes"], request_key, actor, {"unplaced": result["unplaced"]})
+                result["draft"] = core.create_draft(result["changes"], request_key, actor, {"unplaced": result["unplaced"], "notes": result["notes"]})
             with core.db.transaction() as db:
                 db.execute("INSERT INTO operations VALUES(?,?,?)", ("plan:" + request_key, fp, dumps(result)))
             return result
