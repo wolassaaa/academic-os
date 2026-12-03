@@ -67,7 +67,7 @@ B 机 Hermes ──HTTPS(tailnet)──> A 机 tailscale serve :8443 ──> 127
        timeout: 30
        connect_timeout: 15
        tools:
-         include: [health, summary, list_items, get_item, list_tags, set_item_tags, list_mail, get_mail, mail_digest, mail_feed, acknowledge_mail_feed, list_conflicts, list_drafts, generate_plan, create_draft, sync]
+         include: [health, summary, morning_brief, study_block_checkin, weekly_digest, list_items, get_item, list_tags, set_item_tags, list_mail, get_mail, mail_digest, mail_feed, acknowledge_mail_feed, list_conflicts, list_drafts, generate_plan, create_draft, sync]
    ```
 
    Hermes 文档只明确写了 `${VAR}` 在 catalog 清单和 OAuth 字段里可用，没有写 headers 里能不能用。如果 `/reload-mcp` 之后 `health` 返回 401，就把 `${ACADEMIC_OS_TOKEN}` 换成令牌原文（同时注意 config.yaml 的文件权限）。
@@ -101,7 +101,7 @@ B 机 Hermes ──HTTPS(tailnet)──> A 机 tailscale serve :8443 ──> 127
    **每日早报**：
 
    ```bash
-   hermes cron create "daily at 8:30am" "调用 academic-os 的 health、summary 和 list_items(view=\"formal\")，给我今天的学业早报：授权或采集异常放最前面，然后是 48 小时内截止、本周截止、已逾期，最后是待核对邮件数量。不超过 15 行。" --name academic-os-daily --deliver <渠道>
+   hermes cron create "daily at 8:30am" "调用 academic-os 的 morning_brief，把 text 原样发给我；如果 missed_checkins 不为空，问我昨天这几个学习块做完没有。我回答后，按我的原话对每一块调用 study_block_checkin(item_id, start, done)，不要替我猜。" --name academic-os-daily --deliver <渠道>
    ```
 
    想让这两个任务只能用 academic-os 的工具，可以让 Hermes 通过 cronjob 工具把它们的 `enabled_toolsets` 设成 academic-os。

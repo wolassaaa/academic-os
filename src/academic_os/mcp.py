@@ -146,6 +146,18 @@ def build_server(proxy, allow_confirm=False, **settings):
         return proxy.request('GET', f'/kpi?days={int(days)}')
 
     @server.tool()
+    def morning_brief() -> dict:
+        """The 08:30 brief in one call: today's study blocks, deadlines within 72 h, yesterday's blocks without a
+        check-in, mail waiting for review and one health line. 'text' is ready to send; it is short on a quiet day."""
+        return proxy.request('GET', '/brief/morning')
+
+    @server.tool()
+    def study_block_checkin(item_id: str, start: str, done: bool) -> dict:
+        """Record the owner's answer whether the study block of item_id starting at start (ISO time from
+        morning_brief) was done. Only relay what the owner said; never guess. Requires draft scope."""
+        return proxy.request('POST', '/items/' + quote(item_id, safe='') + '/blocks/checkin', {'start': start, 'done': done})
+
+    @server.tool()
     def weekly_digest() -> dict:
         """One call for proactive pushes: open items bucketed overdue / due within 72 h / within 7 days, with days remaining,
         Moodle submission state (submitted / in_progress / not_started / unknown), a 'missing' list (overdue and not

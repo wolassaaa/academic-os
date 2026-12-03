@@ -430,6 +430,20 @@ def create_app(core, remote=False, config_path=None, connections=None):
         from .reconcile import latest
         return latest(core) or {"status": "not_available", "reason": "no Moodle sync has recorded a reconciliation yet"}
 
+    @app.get("/api/v1/brief/morning")
+    def morning(request: Request):
+        principal(request)
+        from .brief import morning_brief
+        return morning_brief(core)
+
+    @app.post("/api/v1/items/{item_id}/blocks/checkin")
+    def block_checkin(item_id: str, request: Request, body: dict = Body(...)):
+        actor = principal(request, "draft")
+        if set(body) != {"start", "done"} or not isinstance(body["done"], bool) or not isinstance(body["start"], str):
+            raise ValueError("Body must be {start: <block start time>, done: true|false}")
+        from .brief import checkin
+        return checkin(core, item_id, body["start"], body["done"], actor)
+
     @app.get("/api/v1/digest/weekly")
     def weekly_digest(request: Request):
         principal(request)
