@@ -12,10 +12,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 AGENTS = ("hermes", "openclaw", "generic")
-READ_TOOLS = ["health", "summary", "kpi_report", "weekly_digest", "moodle_reconciliation", "list_items", "get_item", "list_tags",
+READ_TOOLS = ["health", "summary", "morning_brief", "kpi_report", "weekly_digest", "moodle_reconciliation", "list_items", "get_item", "list_tags",
               "list_mail", "get_mail", "mail_digest", "mail_feed", "acknowledge_mail_feed", "list_conflicts", "list_drafts",
               "list_notifications", "calendar_events"]
-WRITE_TOOLS = ["generate_plan", "create_draft", "sync"]
+WRITE_TOOLS = ["study_block_checkin", "generate_plan", "create_draft", "sync"]
 ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
 CONSUMER = re.compile(r"^[a-z][a-z0-9-]{1,31}$")
 
@@ -58,6 +58,7 @@ def generic_fragment(url, env):
 
 def skill(consumer, write):
     allowed = "可以生成排程草稿、创建草稿和触发同步，但**不能确认草稿**，确认留给我本人。" if write else "只读：不要尝试修改任何东西。"
+    checkin = "，我回答后按我的原话调用 `study_block_checkin` 记录，不要替我猜" if write else "（只读令牌不能记录打卡）"
     return f"""---
 name: academic-os
 description: 读取我的 Academic OS（课程截止、学习安排、学校邮件），给出提醒和每日/每周摘要。
@@ -69,6 +70,7 @@ description: 读取我的 Academic OS（课程截止、学习安排、学校邮�
 
 ## 常用
 - `health`：先看这个。授权失效（reauthorization_required / expiring）或来源过期要先告诉我，不要说“没有新内容”。
+- `morning_brief`：每天 08:30 调一次，把 `text` 发给我；`missed_checkins` 不为空时问我昨天那几块做完没有{checkin}。
 - `weekly_digest`：已逾期、72 小时内、7 天内截止，含学校提交状态和“缺交”清单。
 - `list_items(view="formal")`、`get_item(item_id)`：事项详情。
 - `mail_feed(consumer="{consumer}")` 读到 `has_more=false`，每页都汇报给我之后再
