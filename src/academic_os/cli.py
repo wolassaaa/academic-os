@@ -70,6 +70,13 @@ def parser():
     kpi.add_argument('--days', type=int, default=7)
     kpi.add_argument('--markdown', action='store_true', help='Print Markdown instead of JSON')
     kpi.add_argument('--save', action='store_true', help='Also write data/exports/kpi-YYYY-Www.md')
+    kit = commands.add_parser('agent-kit', help='MCP config fragment for an agent on another machine or a cloud PC; never prints a token')
+    kit.add_argument('--agent', choices=['hermes', 'openclaw', 'generic'], required=True)
+    kit.add_argument('--url', required=True, help='Agent gateway address as the agent sees it, e.g. https://host.tailnet.ts.net:8443/mcp')
+    kit.add_argument('--token-env', default='ACADEMIC_OS_TOKEN', help='Environment variable that holds the token on the agent side')
+    kit.add_argument('--consumer', help='mail_feed consumer name (default: the agent name)')
+    kit.add_argument('--write', action='store_true', help='Also allow planning drafts and sync (scopes read draft sync); default read only')
+    kit.add_argument('--output', type=Path, help='Write the kit into this new directory instead of printing it')
     package = commands.add_parser('package')
     package.add_argument('output', type=Path)
     package.add_argument('--source', type=Path, default=Path(__file__).resolve().parents[2])
@@ -129,6 +136,14 @@ def main(argv=None):
     try:
         if args.command == 'package':
             print(package_source(args.source, args.output))
+            return 0
+        if args.command == 'agent-kit':
+            # Needs no data directory and no lock: it only renders text and never touches a token.
+            from .agent_kit import render, write_kit
+            kit = render(args.agent, args.url, args.token_env, args.consumer, args.write)
+            if args.output:
+                kit = {**kit, 'written': write_kit(kit, args.output), 'files': sorted(kit['files'])}
+            print(json.dumps(kit, ensure_ascii=False, indent=2))
             return 0
         if args.command == 'secret':
             value = getpass.getpass('Secret value (never logged): ')
