@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 from .db import dumps
 from . import history, personal_status
-from .mail_triage import annotate, formal, invalidate_pending_due, linked_items, migrate, pure_mail, review_state
+from .mail_triage import IGNORE_REASONS, annotate, edited_fields, formal, invalidate_pending_due, linked_items, migrate, pure_mail, review_state
 
 
 class Conflict(ValueError):
@@ -148,18 +148,28 @@ class Core:
             items = [json.loads(r[0]) for r in db.execute("SELECT document FROM items ORDER BY updated_at DESC")]
             from .tags import attach_tags
             attach_tags(db, items)
-        return [item for item in items if view == 'all' or view == 'formal' and formal(item)
-                or view == 'mail_pending' and review_state(item) == 'pending'
-                or view == 'mail_ignored' and review_state(item) == 'ignored']
+            items = [item for item in items if view == 'all' or view == 'formal' and formal(item)
+                     or view == 'mail_pending' and review_state(item) == 'pending'
+                     or view == 'mail_ignored' and review_state(item) == 'ignored']
+            if view in {'mail_pending', 'mail_ignored'}:
+                from .mail_reason import attach
+                attach(db, items, self.settings.timezone)
+        return items
 
-    def review_mail_item(self, item_id, action, expected_version, key, changes=None, actor='user'):
+    def review_mail_item(self, item_id, action, expected_version, key, changes=None, actor='user', reason=None):
         changes = changes or {}
         if action not in {'confirm', 'ignore', 'restore'} or not key or len(key) > 200:
             raise ValueError('Invalid mail review action or idempotency key')
-        if set(changes) - {'title', 'source_due_at', 'estimate_minutes', 'priority'} or action != 'confirm' and changes:
+        if set(changes) - {'title', 'course', 'source_due_at', 'estimate_minutes', 'priority'} or action != 'confirm' and changes:
             raise ValueError('Invalid mail review changes')
+        if 'course' in changes and (not isinstance(changes['course'], str) or len(changes['course'].strip()) > 200):
+            raise ValueError('Course must be text of at most 200 characters')
+        if reason is not None and (action != 'ignore' or reason not in IGNORE_REASONS):
+            raise ValueError('An ignore reason is one of: ' + ', '.join(sorted(IGNORE_REASONS)))
         with self.db.transaction() as db:
             payload = {'item_id': item_id, 'action': action, 'expected_version': expected_version, 'changes': changes}
+            if reason is not None:
+                payload['reason'] = reason
             fp, replay = self._operation(db, 'mail-review:' + key, payload)
             if replay is not None:
                 return replay
@@ -169,23 +179,36 @@ class Core:
             state = review_state(item)
             if not pure_mail(item) or state != ('ignored' if action == 'restore' else 'pending'):
                 raise Conflict('mail_review_state_changed')
+            edited = []
             if action == 'confirm':
                 if db.execute("SELECT 1 FROM conflicts WHERE item_id=? AND state='open'", (item_id,)).fetchone():
                     raise Conflict('resolve_conflict_first')
                 old_due = item['source_due_at']
+                before = {field: item.get(field) for field in changes}
+                if 'course' in changes:
+                    changes = {**changes, 'course': changes['course'].strip()}
                 item.update(changes)
                 self._new_item(item)
                 item['source_due_at'] = iso(item['source_due_at'])
                 if item['source_due_at'] != old_due:
                     item['deadline_revision'] = item.get('deadline_revision', 1) + 1
                 item['review_state'] = 'ready' if item['source_due_at'] else 'needs_date'
-            item['mail_review'] = {'state': {'confirm': 'confirmed', 'ignore': 'ignored', 'restore': 'pending'}[action],
-                                   'revision': item.get('mail_review', {}).get('revision', 0) + 1,
-                                   'reviewed_by': actor, 'reviewed_at': utcnow()}
+                edited = edited_fields(before, item)
+            outcome = {'state': {'confirm': 'confirmed', 'ignore': 'ignored', 'restore': 'pending'}[action],
+                       'revision': item.get('mail_review', {}).get('revision', 0) + 1,
+                       'reviewed_by': actor, 'reviewed_at': utcnow()}
+            # Corrections are recorded by field name only: the edited text stays on the item, not in the audit.
+            detail = {}
+            if action == 'confirm' and edited:
+                detail['fields'] = outcome['edited_fields'] = edited
+            if reason is not None:
+                detail['reason'] = outcome['ignore_reason'] = reason
+            item['mail_review'] = outcome
             item.update(version=item['version'] + 1, updated_at=utcnow())
             self._put(db, item)
             invalidate_pending_due(db, item_id)
-            self.audit(db, actor, 'mail.' + action, item_id, {'version': item['version']})
+            self.audit(db, actor, 'mail.confirm_edited' if detail.get('fields') else 'mail.' + action, item_id,
+                       {'version': item['version'], **detail})
             db.execute('INSERT INTO operations VALUES(?,?,?)', ('mail-review:' + key, fp, dumps(item)))
             return item
 
@@ -280,7 +303,7 @@ class Core:
                 protected = source.startswith('gmail:') and item.get('mail_review', {}).get('state') == 'confirmed'
                 if previous:
                     for field in ("title", "course", "kind", "weight_pct"):
-                        if field in normalized and not (protected and field == 'title'):
+                        if field in normalized and not (protected and field in {'title', 'course'}):
                             item[field] = normalized[field]
                 due = normalized.get("due_at")
                 existing_evidence = [e for e in item["evidence"] if not (e["source"] == source and e["source_id"] == sid)]
@@ -723,7 +746,8 @@ class Core:
             if not row:
                 raise KeyError(mail_key)
             result = json.loads(row[0])
-            result['linked_items'] = linked_items(db, mail_key)
+            from .mail_reason import attach
+            result['linked_items'] = attach(db, linked_items(db, mail_key), self.settings.timezone)
             return result
 
     def list_artifacts(self):
