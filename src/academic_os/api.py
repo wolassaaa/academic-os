@@ -68,6 +68,7 @@ class MailReview(Payload):
     action: Literal['confirm', 'ignore', 'restore']
     expected_version: int = Field(ge=1)
     changes: dict = Field(default_factory=dict)
+    reason: Literal['not_task', 'duplicate', 'handled', 'other'] | None = None
 
 
 class TagCreate(Payload):
@@ -513,7 +514,8 @@ def create_app(core, remote=False, config_path=None, connections=None):
     @app.post('/api/v1/items/{item_id}/mail-review')
     def mail_review(item_id: str, payload: MailReview, request: Request, idempotency_key: str | None = Header(default=None)):
         actor = principal(request, 'confirm')
-        return core.review_mail_item(item_id, payload.action, payload.expected_version, key(idempotency_key), payload.changes, actor)
+        return core.review_mail_item(item_id, payload.action, payload.expected_version, key(idempotency_key), payload.changes, actor,
+                                     reason=payload.reason)
 
     @app.get("/api/v1/items/{item_id}")
     def item(item_id: str, request: Request):
