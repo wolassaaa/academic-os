@@ -185,6 +185,34 @@ def test_wake_script_prints_hermes_gate_line(business, gateway, tmp_path):
     assert (tmp_path / 'scripts' / '.academic-os-wake.json').exists()
 
 
+def test_agent_neutral_gate_against_the_real_gateway(business, gateway, tmp_path):
+    """#26: scripts/agent/academic_os_wake.py speaks to the real gateway in both modes, with its own consumer."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    core, auth, url, item = business
+    token = auth.issue_token('openclaw-wake', ['read'])
+    script = Path(__file__).resolve().parents[1] / 'scripts' / 'agent' / 'academic_os_wake.py'
+    env = {**os.environ, 'ACADEMIC_OS_MCP_URL': gateway, 'ACADEMIC_OS_TOKEN': token, 'ACADEMIC_OS_AGENT_HOME': str(tmp_path),
+           'PYTHONIOENCODING': 'utf-8'}
+
+    def gate(*args):
+        done = subprocess.run([sys.executable, '-I', str(script), *args], env=env, capture_output=True, text=True,
+                              encoding='utf-8', timeout=60, check=True)
+        assert token not in done.stdout + done.stderr
+        return json.loads(done.stdout.strip().splitlines()[-1])
+
+    line = gate('--consumer', 'openclaw')
+    assert line['wakeAgent'] is True and 'mail_feed(consumer="openclaw")' in line['context']
+    assert any(c['name'] == 'openclaw' for c in core.health()['consumers'])
+    assert gate('--consumer', 'openclaw') == {'wakeAgent': False}
+    brief = gate('--mode', 'brief')  # the fixture's mail candidate waits for review: the brief has content
+    assert brief['wakeAgent'] is True and '学业早报' in brief['context'] and '待核对邮件' in brief['context']
+    assert gate('--mode', 'brief') == {'wakeAgent': False}  # at most once a day
+    assert (tmp_path / 'wake-openclaw-mail.json').exists() and (tmp_path / 'wake-agent-brief.json').exists()
+
+
 def test_settings_validate_agent_gateway_port(tmp_path):
     from academic_os.config import Settings
     assert Settings(data_dir=tmp_path).agent_gateway_port == 0
