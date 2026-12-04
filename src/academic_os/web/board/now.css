@@ -1,0 +1,76 @@
+/* The resident "now" page. Phone portrait first; tokens and the brand mark come from material.css. */
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+body.now{margin:0;min-height:100vh;min-height:100dvh;background:var(--paper);color:var(--ink);font-family:var(--font);line-height:1.4}
+.now [hidden]{display:none!important}
+.now a{color:inherit;text-decoration:none;-webkit-tap-highlight-color:transparent}
+.now-shell{box-sizing:border-box;max-width:1120px;margin:0 auto;display:flex;flex-direction:column;gap:12px;
+  padding:calc(12px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left))}
+
+.now-head{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px}
+.now-brand{display:flex;align-items:center;gap:10px;font:700 24px var(--serif);letter-spacing:-.6px}
+.now-brand .brand-mark{transform:scale(.86)}
+.now-meta{display:flex;flex-direction:column;align-items:flex-end;gap:3px;text-align:right}
+.now-date{font-size:13px;color:var(--muted)}
+.now-stamp{font-size:12px;font-weight:600;padding:2px 10px;border-radius:var(--md-sys-shape-corner-full);background:var(--md-sys-color-surface-container-highest);color:var(--muted);white-space:nowrap}
+[data-state="live"] .now-stamp{background:var(--md-sys-color-tertiary-container);color:var(--md-sys-color-on-tertiary-container)}
+[data-state="stale"] .now-stamp,[data-state="offline"] .now-stamp,[data-state="unavailable"] .now-stamp{background:var(--md-sys-color-error-container);color:var(--md-sys-color-on-error-container)}
+
+.now-alert{display:grid;grid-template-columns:1fr auto;gap:4px 12px;align-items:center;padding:14px 16px;border-radius:var(--md-sys-shape-corner-large);
+  background:var(--md-sys-color-error-container);color:var(--md-sys-color-on-error-container)}
+.now-alert-title{font-size:16px}
+.now-alert-text{grid-column:1;font-size:13px}
+.now-alert .now-button{grid-column:2;grid-row:1/span 2}
+.now-button{appearance:none;border:0;font:600 14px var(--font);min-height:40px;padding:0 16px;border-radius:var(--md-sys-shape-corner-full);
+  background:var(--md-sys-color-on-error-container);color:#fff;cursor:pointer;display:inline-flex;align-items:center}
+
+.now-data{display:flex;flex-direction:column;gap:12px;transition:opacity var(--md-sys-motion-duration-medium) var(--md-sys-motion-easing-standard)}
+[data-state="stale"] .now-data{opacity:.42;filter:grayscale(1)}
+.now-health{display:block;padding:12px 16px;border-radius:var(--md-sys-shape-corner-large);background:#ffe9c7;color:#5c3a00;font-weight:600;font-size:14px}
+.now-health::after{content:" ›";font-weight:700}
+
+.now-counts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.now-count{display:flex;flex-direction:column;gap:2px;padding:10px 12px;border-radius:var(--md-sys-shape-corner-large);background:var(--md-sys-color-surface-container-lowest);box-shadow:var(--md-sys-elevation-level-1)}
+.now-count b{font:700 26px/1.1 var(--serif);color:var(--md-sys-color-primary)}
+.now-count span{font-size:12px;color:var(--muted)}
+.now-count.is-zero b{color:var(--md-sys-color-outline)}
+.now-count.is-alarm b{color:var(--md-sys-color-error)}
+
+.now-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+.now-card{padding:12px 16px 6px;border-radius:var(--md-sys-shape-corner-large);background:var(--md-sys-color-surface-container-lowest);box-shadow:var(--md-sys-elevation-level-1);min-width:0}
+.now-card h2{margin:0 0 2px;font-size:13px;font-weight:600;letter-spacing:.4px;color:var(--muted)}
+.now-list{list-style:none;margin:0;padding:0}
+.now-list li+li{border-top:1px solid var(--line)}
+.now-row{display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-rows:auto auto;column-gap:12px;align-items:baseline;padding:8px 0;min-height:44px;box-sizing:border-box}
+.now-lead{grid-row:1/span 2;min-width:76px;font:600 13px var(--font);color:var(--md-sys-color-primary);white-space:nowrap;font-variant-numeric:tabular-nums}
+.now-lead.is-urgent,.now-lead.is-late{color:var(--md-sys-color-error)}
+.now-title{font-size:15px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.now-sub{font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.now-row.past{opacity:.5}
+.now-row.current .now-lead{color:var(--md-sys-color-on-primary-container);background:var(--md-sys-color-primary-container);border-radius:var(--md-sys-shape-corner-small);padding:0 6px;margin-left:-6px}
+.now-tag{display:inline-block;padding:0 6px;border-radius:var(--md-sys-shape-corner-small);background:var(--md-sys-color-error-container);color:var(--md-sys-color-on-error-container);font-weight:600}
+.now-tag.is-ok{background:var(--md-sys-color-tertiary-container);color:var(--md-sys-color-on-tertiary-container)}
+.now-more a,.now-note{display:block;padding:8px 0;font-size:13px;font-weight:600;color:var(--md-sys-color-primary)}
+.now-more a::after,.now-note::after{content:" ›"}
+.now-note{border-top:1px solid var(--line)}
+.now-empty{margin:4px 0 8px;font-size:13px;color:var(--muted)}
+
+.now-foot{display:flex;justify-content:space-between;gap:12px;font-size:12px;color:var(--muted);padding:0 4px}
+.now-foot a{color:var(--md-sys-color-primary);font-weight:600;margin-left:auto}
+
+.now a:focus-visible,.now button:focus-visible{outline:2px solid var(--md-sys-color-primary);outline-offset:2px;border-radius:var(--md-sys-shape-corner-small)}
+@media(hover:hover){.now-row:hover .now-title,.now-count:hover span{color:var(--md-sys-color-primary)}}
+
+/* iPad and desktop: the three lists side by side, a little more air. */
+@media(min-width:720px){
+  .now-shell{gap:16px;padding-top:calc(20px + env(safe-area-inset-top));padding-left:calc(24px + env(safe-area-inset-left));padding-right:calc(24px + env(safe-area-inset-right))}
+  .now-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+  .now-grid .now-card:first-child{grid-row:span 2}
+  .now-count{padding:14px 18px}
+  .now-count b{font-size:32px}
+  .now-brand{font-size:28px}
+}
+@media(min-width:1040px){
+  .now-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .now-grid .now-card:first-child{grid-row:auto}
+}
+@media(prefers-reduced-motion:reduce){.now-data{transition:none}}

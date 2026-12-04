@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>现在 · Academic OS</title>
+<meta name="description" content="现在该关注什么：今天的学习块、72 小时内截止、缺交和待核对邮件。">
+<meta name="theme-color" content="#efebf5">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="现在">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="now-icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="material.css">
+<link rel="stylesheet" href="now.css">
+<script defer src="now-model.js"></script>
+<script defer src="now.js"></script>
+</head>
+<body class="now" data-state="loading">
+<main class="now-shell">
+  <header class="now-head">
+    <a class="now-brand" href="index.html" aria-label="打开完整看板"><span class="brand-mark" aria-hidden="true"><i></i><i></i></span><span>现在</span></a>
+    <div class="now-meta">
+      <span class="now-date" id="now-date"></span>
+      <span class="now-stamp" id="now-stamp" role="status" aria-live="polite">正在读取…</span>
+    </div>
+  </header>
+
+  <section class="now-alert" id="now-alert" role="alert" hidden>
+    <strong class="now-alert-title" id="now-alert-title"></strong>
+    <span class="now-alert-text" id="now-alert-text"></span>
+    <button class="now-button" id="now-retry" type="button" hidden>重试</button>
+    <a class="now-button" id="now-alert-link" hidden></a>
+  </section>
+
+  <div class="now-data" id="now-data" hidden>
+    <a class="now-health" id="now-health" href="sources.html" hidden></a>
+
+    <nav class="now-counts" aria-label="数量">
+      <a class="now-count" id="count-due" href="index.html"><b>0</b><span>72 小时内截止</span></a>
+      <a class="now-count" id="count-missing" href="tasks.html"><b>0</b><span>缺交</span></a>
+      <a class="now-count" id="count-mail" href="mail.html?review=pending"><b>0</b><span>待核对邮件</span></a>
+    </nav>
+
+    <div class="now-grid">
+      <section class="now-card" aria-labelledby="h-blocks">
+        <h2 id="h-blocks">今天的学习块</h2>
+        <ol class="now-list" id="list-blocks"></ol>
+        <p class="now-empty" id="empty-blocks" hidden>今天没有安排学习块。</p>
+        <a class="now-note" id="note-missed" href="index.html" hidden></a>
+      </section>
+      <section class="now-card" aria-labelledby="h-due">
+        <h2 id="h-due">72 小时内截止</h2>
+        <ol class="now-list" id="list-due"></ol>
+        <p class="now-empty" id="empty-due" hidden>72 小时内没有截止。</p>
+      </section>
+      <section class="now-card" aria-labelledby="h-missing">
+        <h2 id="h-missing">缺交</h2>
+        <ol class="now-list" id="list-missing"></ol>
+        <p class="now-empty" id="empty-missing" hidden>没有已过截止仍未提交的事项。</p>
+      </section>
+    </div>
+  </div>
+
+  <footer class="now-foot">
+    <span id="now-health-ok" hidden>系统正常</span>
+    <a href="index.html">打开完整看板</a>
+  </footer>
+</main>
+</body>
+</html>
