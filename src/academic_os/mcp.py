@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 import httpx
 from mcp.server.fastmcp import FastMCP
@@ -144,6 +144,13 @@ def build_server(proxy, allow_confirm=False, **settings):
         """Read-only v1.0 KPI report over the last `days` (1–31): push latency, mail-candidate precision, plan coverage,
         re-authorizations, agent heartbeat, duplicate calendar events and stale sources. Unmeasurable KPIs say why."""
         return proxy.request('GET', f'/kpi?days={int(days)}')
+
+    @server.tool()
+    def replay_report(from_date: str, to_date: str) -> dict:
+        """Read-only semester replay between two local dates (YYYY-MM-DD, inclusive): every formal deadline with when
+        Academic OS first saw it and the lead time, missed-deadline candidates (R1), Moodle coverage (R2), mail candidate
+        precision (R4) and a weekly planner replay (R5). Parts without data say not_measured and why."""
+        return proxy.request('GET', '/replay?' + urlencode({'from': from_date, 'to': to_date}))
 
     @server.tool()
     def morning_brief() -> dict:

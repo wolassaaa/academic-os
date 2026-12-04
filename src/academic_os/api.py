@@ -424,6 +424,13 @@ def create_app(core, remote=False, config_path=None, connections=None):
         from .kpi import weekly_report
         return weekly_report(core, days=days)
 
+    @app.get("/api/v1/replay")
+    def replay(request: Request, start: str = Query(alias='from', pattern=r'^\d{4}-\d{2}-\d{2}$'),
+               end: str = Query(alias='to', pattern=r'^\d{4}-\d{2}-\d{2}$')):
+        principal(request)
+        from .replay import replay_report
+        return replay_report(core, start, end)
+
     @app.get("/api/v1/moodle/reconciliation")
     def moodle_reconciliation(request: Request):
         principal(request)
