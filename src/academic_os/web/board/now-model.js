@@ -7,7 +7,7 @@
   function format(value,timezone,options){return valid(value)?new Intl.DateTimeFormat('zh-CN',{timeZone:timezone,...options}).format(new Date(value)):'';}
   function clock(value,timezone){return format(value,timezone,{hour:'2-digit',minute:'2-digit',hourCycle:'h23'})||'--:--';}
   function day(value,timezone){return format(value,timezone,{month:'long',day:'numeric',weekday:'short'});}
-  function when(value,timezone){return format(value,timezone,{weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'})||'时间待核对';}
+  function when(value,timezone){return valid(value)?format(value,timezone,{weekday:'short'})+' '+clock(value,timezone):'时间待核对';}
   function remaining(hours){
     if(!Number.isFinite(hours))return '剩余时间未知';
     if(hours<1)return '剩不到 1 小时';

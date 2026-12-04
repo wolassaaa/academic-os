@@ -69,7 +69,7 @@ body.now{margin:0;min-height:100vh;min-height:100dvh;background:var(--paper);col
   .now-count b{font-size:32px}
   .now-brand{font-size:28px}
 }
-@media(min-width:1040px){
+@media(min-width:1000px){
   .now-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
   .now-grid .now-card:first-child{grid-row:auto}
 }

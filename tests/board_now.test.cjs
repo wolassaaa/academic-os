@@ -23,7 +23,8 @@ assert.match(view.date,/12月14日/);
 assert.deepEqual(view.health,{ok:true,text:'正常'});
 assert.deepEqual(view.blocks.map(b=>[b.time,b.phase,b.href]),[['08:00–09:00','current','task.html?item=a'],['14:00–15:30','next','task.html?item=b']]);
 assert.deepEqual(view.due.map(d=>[d.left,d.urgent,d.scheduled]),[['剩 10 小时',true,true],['剩 48 小时',false,false]]);
-assert.match(view.due[0].when,/18:30/);
+assert.equal(view.due[0].when,'周一 18:30');
+assert.equal(view.missing[0].when,'周五 23:59');
 assert.deepEqual(view.missing.map(m=>[m.late,m.href]),[['逾期 2 天','task.html?item=d']]);
 assert.equal(view.mail,2);assert.equal(view.missed,1);
 
