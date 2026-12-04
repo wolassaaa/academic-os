@@ -92,6 +92,10 @@ async function mutate(path, method, body, keyed, message) {
   if(message) toast(message);
   return result;
 }
+function nextPage(){
+  const next=new URLSearchParams(location.search).get('next');
+  return next&&/^\/board\/[a-z-]+\.html$/.test(next)?next:null;
+}
 function entryPage(){
   const query=new URLSearchParams(location.search),page=query.get('page');
   const selected=state.session.remote?'overview':['items','config','sources','mail','plans'].includes(page)?page:'config';
@@ -550,7 +554,7 @@ function loginScreen() {
   const repeat=setup?inputField('再次输入密码','password','',{required:true,autocomplete:'new-password',minlength:8,maxlength:500}):null;
   const submit=el('button',{type:'submit',class:'primary'},setup?'创建本地账号':'登录工作台');
   const form=el('form',{},username.node,password.node,repeat?.node,submit);
-  form.addEventListener('submit',async e=>{e.preventDefault();submit.disabled=true;try{if(setup){if(password.input.value!==repeat.input.value)throw new Error('两次密码输入不一致。');await api('/setup','POST',{username:username.input.value.trim(),password:password.input.value});state.session.initialized=true;}const result=await api('/login','POST',{username:username.input.value.trim(),password:password.input.value});state.session={...state.session,...result,authenticated:true};state.data={};state.lastUpdated=null;state.offline=false;state.page=entryPage();shell();await refresh();}catch(error){formError(form,error);if(setup&&state.session.initialized){loginScreen();toast('账号已创建，请登录。'+error.message,true);}}finally{submit.disabled=false;}});
+  form.addEventListener('submit',async e=>{e.preventDefault();submit.disabled=true;try{if(setup){if(password.input.value!==repeat.input.value)throw new Error('两次密码输入不一致。');await api('/setup','POST',{username:username.input.value.trim(),password:password.input.value});state.session.initialized=true;}const result=await api('/login','POST',{username:username.input.value.trim(),password:password.input.value});state.session={...state.session,...result,authenticated:true};const next=nextPage();if(next){location.replace(next);return;}state.data={};state.lastUpdated=null;state.offline=false;state.page=entryPage();shell();await refresh();}catch(error){formError(form,error);if(setup&&state.session.initialized){loginScreen();toast('账号已创建，请登录。'+error.message,true);}}finally{submit.disabled=false;}});
   app.replaceChildren(el('div',{class:'login-screen'},el('section',{class:'login-art'},brand(),el('h1',{},'把学业，',el('br'),'安排得从容。'),el('p',{},'课程、邮件、截止日期与学习计划，汇聚在一个安静而可靠的工作台。'),el('div',{class:'login-line'}),el('div',{class:'login-foot'},'CLARITY BEFORE ACTION')),el('div',{class:'login-area'},el('div',{class:'login-box'},el('div',{class:'eyebrow'},state.session.remote?'READ-ONLY DASHBOARD':'LOCAL WORKSPACE'),el('h1',{},setup?'建立你的工作台':'欢迎回来'),el('p',{class:'subtitle'},setup?'设置本地管理账号，密码至少 8 个字符。':state.session.remote?'使用本地账号登录远程只读看板。':'登录后查看真实的来源与学业进展。'),form,el('p',{class:'login-caption'},!state.session.initialized&&state.session.remote?'工作台尚未初始化，请先在本地 8765 端口创建账号。':'忘记密码？请在后台主机运行 reset-password 重置；重置后所有浏览器需重新登录。')))));
 }
 async function logout() {try{await api('/logout','POST');state.session.authenticated=false;state.data={};dialog.close();loginScreen();toast('已退出登录');}catch(error){toast(error.message,true);}}

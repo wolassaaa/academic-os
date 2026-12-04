@@ -1,0 +1,19 @@
+{
+  "id": "/board/now.html",
+  "name": "Academic OS · 现在",
+  "short_name": "现在",
+  "description": "今天的学习块、72 小时内截止、缺交和待核对邮件，一屏看完。",
+  "lang": "zh-CN",
+  "start_url": "/board/now.html",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#efebf5",
+  "theme_color": "#efebf5",
+  "icons": [
+    {"src": "now-icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+    {"src": "now-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+    {"src": "now-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
+    {"src": "now-icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any"}
+  ]
+}

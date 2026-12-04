@@ -51,7 +51,8 @@ def test_loopback_http_is_allowed_and_bad_names_are_refused():
 def test_written_kit_never_overwrites(tmp_path):
     kit = render("openclaw", URL)
     files = write_kit(kit, tmp_path / "kit")
-    assert files == ["README.md", "openclaw-mcp.json", "skills/academic-os/SKILL.md"]
+    assert files == ["README.md", "openclaw-mcp.json", "skills/academic-os/SKILL.md", "wake/academic_os_wake.py",
+                     "wake/config.example.json", "wake/openclaw-brief-trigger.js", "wake/openclaw-trigger.js"]
     with pytest.raises(ValueError):
         write_kit(kit, tmp_path / "kit")
 
@@ -72,3 +73,31 @@ def test_push_latency_uses_any_agent_consumer(tmp_path, monkeypatch):
     monkeypatch.setattr(core, "health", lambda: health)
     r3 = weekly_report(core)["kpis"]["R3_push_latency_p95_seconds"]
     assert (r3["consumer"], r3["value"], r3["verdict"]) == ("openclaw", 120, "pass")
+
+
+@pytest.mark.parametrize("agent", ["hermes", "openclaw", "generic"])
+def test_written_kit_carries_the_wake_gate_and_schedules(tmp_path, agent):
+    from pathlib import Path
+    kit = render(agent, URL, consumer="agent" if agent == "generic" else None)
+    write_kit(kit, tmp_path / "kit")
+    source = Path(__file__).resolve().parents[1] / "scripts" / "agent" / "academic_os_wake.py"
+    copied = tmp_path / "kit" / "wake" / "academic_os_wake.py"
+    assert copied.read_bytes() == source.read_bytes()
+    example = json.loads((tmp_path / "kit" / "wake" / "config.example.json").read_text(encoding="utf-8"))
+    assert example["url"] == URL and example["consumer"] == kit["consumer"] and not example["token"].startswith("aos_")
+    readme = (tmp_path / "kit" / "README.md").read_text(encoding="utf-8")
+    assert "--mode brief" in readme and "study_block_checkin" in readme
+    assert "systemd" in readme and "schtasks" in readme and "chmod 600" in readme and "icacls" in readme
+    expected = {"hermes": "hermes cron create", "openclaw": "openclaw automations add", "generic": "crontab"}[agent]
+    assert expected in readme
+    if agent == "openclaw":
+        trigger = (tmp_path / "kit" / "wake" / "openclaw-trigger.js").read_text(encoding="utf-8")
+        assert "exec(" in trigger and "fire" in trigger and "--consumer openclaw" in trigger
+        assert "--trigger-script" in readme and "未核实" in readme
+
+
+def test_cli_output_directory_includes_the_wake_gate(tmp_path, capsys):
+    assert cli.main(["--config", str(tmp_path / "missing.json"), "agent-kit", "--agent", "hermes", "--url", URL,
+                     "--output", str(tmp_path / "kit")]) == 0
+    written = json.loads(capsys.readouterr().out)["written"]
+    assert "wake/academic_os_wake.py" in written and "wake/config.example.json" in written

@@ -103,6 +103,7 @@ REMOTE_DASHBOARD_ROUTES = {('GET', '/api/v1/session'), ('POST', '/api/v1/login')
                            ('GET', '/api/v1/dashboard'), ('GET', '/api/v1/board-context')}
 REMOTE_FULL_ROUTES = [(method, re.compile(pattern)) for method, pattern in [
     ('GET', r'/api/v1/(health|items|tags|mail|mail/search|mail/digest|board-focus)'),
+    ('GET', r'/api/v1/(brief/morning|digest/weekly)'),  # read-only, for the resident "now" page
     ('GET', r'/api/v1/items/[^/]+'),
     ('GET', r'/api/v1/mail/(?!feed$)[^/]+'),
     ('PATCH', r'/api/v1/items/[^/]+'),
@@ -189,6 +190,12 @@ def create_app(core, remote=False, config_path=None, connections=None):
     if web.exists():
         app.mount("/assets", StaticFiles(directory=web), name="assets")
     board = web / "board"
+
+    @app.get("/board/manifest.webmanifest", include_in_schema=False)
+    def manifest():
+        # Explicit type: the OS MIME registry (Windows) may not know .webmanifest.
+        return FileResponse(board / "manifest.webmanifest", media_type="application/manifest+json")
+
     if board.exists():
         app.mount("/board", StaticFiles(directory=board, html=True), name="board")
 
@@ -424,6 +431,13 @@ def create_app(core, remote=False, config_path=None, connections=None):
         principal(request)
         from .kpi import weekly_report
         return weekly_report(core, days=days)
+
+    @app.get("/api/v1/replay")
+    def replay(request: Request, start: str = Query(alias='from', pattern=r'^\d{4}-\d{2}-\d{2}$'),
+               end: str = Query(alias='to', pattern=r'^\d{4}-\d{2}-\d{2}$')):
+        principal(request)
+        from .replay import replay_report
+        return replay_report(core, start, end)
 
     @app.get("/api/v1/moodle/reconciliation")
     def moodle_reconciliation(request: Request):
