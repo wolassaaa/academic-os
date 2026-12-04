@@ -1,4 +1,6 @@
-param([string]$Python = '', [string]$OutputRoot = 'dist/portable', [switch]$SkipBuild)
+# -SelfHosted: public release for self-deployment. No application OAuth client is bundled;
+# each user uploads their own Desktop client JSON (docs/GOOGLE-AUTH-RELEASE.md).
+param([string]$Python = '', [string]$OutputRoot = 'dist/portable', [switch]$SkipBuild, [switch]$SelfHosted)
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $projectRoot
@@ -11,9 +13,16 @@ if ((Test-Path -LiteralPath (Join-Path $applicationOutput 'config.json')) -or (T
 }
 if (-not $Python) { $Python = Join-Path $projectRoot '.venv/Scripts/python.exe' }
 if (-not $SkipBuild) {
-    & $Python scripts/export-oauth-client.py --output build/oauth-client.json
-    if ($LASTEXITCODE -ne 0) { throw 'Release requires the application OAuth client. Do not ship an unconfigured login button.' }
-    & $Python -m PyInstaller --noconfirm --clean --onedir --console --name AcademicOS --distpath $OutputRoot --workpath build/portable --specpath build --paths src --add-data "$projectRoot/src/academic_os/web;academic_os/web" --add-data "$projectRoot/src/academic_os/vendor/provenance.json;academic_os/vendor" --add-data "$projectRoot/build/oauth-client.json;academic_os" --collect-all tzdata --collect-submodules uvicorn --collect-submodules mcp.server --collect-submodules mcp.shared --collect-submodules keyring.backends --copy-metadata mcp --copy-metadata keyring --hidden-import academic_os.mcp --hidden-import academic_os.moodle_process --hidden-import win32timezone --exclude-module pytest --exclude-module playwright --exclude-module ruff scripts/portable_entry.py
+    $clientData = @()
+    if ($SelfHosted) {
+        Remove-Item -LiteralPath 'build/oauth-client.json' -ErrorAction SilentlyContinue
+        Write-Host 'SelfHosted: no OAuth client bundled; users upload their own Desktop client JSON.'
+    } else {
+        & $Python scripts/export-oauth-client.py --output build/oauth-client.json
+        if ($LASTEXITCODE -ne 0) { throw 'Release requires the application OAuth client (or pass -SelfHosted). Do not ship an unconfigured login button.' }
+        $clientData = @('--add-data', "$projectRoot/build/oauth-client.json;academic_os")
+    }
+    & $Python -m PyInstaller --noconfirm --clean --onedir --console --name AcademicOS --distpath $OutputRoot --workpath build/portable --specpath build --paths src --add-data "$projectRoot/src/academic_os/web;academic_os/web" --add-data "$projectRoot/src/academic_os/vendor/provenance.json;academic_os/vendor" @clientData --collect-all tzdata --collect-submodules uvicorn --collect-submodules mcp.server --collect-submodules mcp.shared --collect-submodules keyring.backends --copy-metadata mcp --copy-metadata keyring --hidden-import academic_os.mcp --hidden-import academic_os.moodle_process --hidden-import win32timezone --exclude-module pytest --exclude-module playwright --exclude-module ruff scripts/portable_entry.py
     if ($LASTEXITCODE -ne 0) { throw 'Portable application build failed' }
 } elseif (-not (Test-Path -LiteralPath (Join-Path $applicationOutput 'AcademicOS.exe'))) { throw 'No existing executable for SkipBuild' }
 $licenseRoot = Join-Path $OutputRoot 'AcademicOS/licenses'
