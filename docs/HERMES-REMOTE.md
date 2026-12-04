@@ -82,6 +82,8 @@ B 机 Hermes ──HTTPS(tailnet)──> A 机 tailscale serve :8443 ──> 127
 
    最后一行应该是 `{"wakeAgent": true, "context": "..."}` 或 `{"wakeAgent": false}`。
 
+   这个 Hermes 专用版保持不变，已有部署不用改。也可以换成不绑定 Agent 的通用版 `scripts/agent/academic_os_wake.py`（`agent-kit --output` 生成的接入包里也有）：同名复制到 `~/.hermes/scripts/`，输出格式相同，cron 命令不用改。区别是通用版从 `~/.academic-os-agent/config.json` 读 `{"url": …, "token": …, "consumer": "hermes"}`（不是 `~/.hermes/academic-os.json`），状态文件也放在那个目录，另外多了 `--check` 和早报预检 `--mode brief`。详见 [CLOUD-AGENT.md](CLOUD-AGENT.md#预检没有新内容时不唤醒模型)。
+
 5. 建两个 cron 任务。`--deliver` 填你平时收 Hermes 消息的渠道；在聊天里创建时可以用 `origin`。
 
    **邮件与授权推送**：每 2 分钟预检一次，没有新内容时不启动模型，不花 token。
