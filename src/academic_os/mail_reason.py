@@ -11,7 +11,7 @@ from datetime import datetime
 from email.utils import parseaddr
 from zoneinfo import ZoneInfo
 
-from .mail_triage import mail_evidence
+from .mail_triage import linked_items, mail_evidence
 
 TASK_WORDS = ('deadline', 'due', 'submit', 'submission', 'assignment', 'homework', 'quiz', 'exam', 'midterm', 'final',
               'project', 'essay', 'report', 'lab', 'registration', 'register',
@@ -57,8 +57,11 @@ def _day(value):
     return f'{int(month)}月{int(day)}日'
 
 
-def explain(item, mail=None, timezone='UTC'):
-    """Signals that made this mail a candidate, and one suggested action. Pure: same input, same answer."""
+def explain(item, mail=None, timezone='UTC', sibling_roles=()):
+    """Signals that made this mail a candidate, and one suggested action. Pure: same input, same answer.
+
+    ``sibling_roles`` are the date roles of the other candidates from the same mail: a subject keyword speaks
+    for the whole mail, so a date of unknown role next to an explicit deadline is most likely side information."""
     zone = ZoneInfo(timezone)
     mail = mail or {}
     signals = []
@@ -91,6 +94,10 @@ def explain(item, mail=None, timezone='UTC'):
     actionable = bool(task_word) or role in ACTIONABLE_ROLES or category in ACTIONABLE_CATEGORIES
     if item.get('review_state') == 'conflict':
         suggestion = {'code': 'resolve_conflict', 'action': 'review', 'text': '截止有冲突，先到工作台处理冲突再确认'}
+    elif role == 'event':
+        suggestion = {'code': 'ignore_event', 'action': 'ignore', 'text': '这个日期是活动或讲座，不是交作业的截止；不参加的话建议驳回'}
+    elif role == 'unknown' and ACTIONABLE_ROLES & set(sibling_roles):
+        suggestion = {'code': 'ignore_secondary', 'action': 'ignore', 'text': '同一封邮件已有明确的截止候选，这个日期多半是附带信息，建议驳回'}
     elif not actionable:
         text = '像是活动或讲座通知，不用交东西的话建议驳回' if role == 'event' or category == 'event' or notice_word \
             else '只是通知，没看到作业或截止字样，建议驳回'
@@ -110,9 +117,10 @@ def attach(db, items, timezone):
     for item in items:
         if not mail_evidence(item):
             continue
-        mail = None
+        mail, siblings = None, []
         for key in item.get('mail_keys', [])[:1]:
             row = db.execute("SELECT json_remove(document,'$.body') FROM mail WHERE id=?", (key,)).fetchone()
             mail = json.loads(row[0]) if row else None
-        item['mail_reason'] = explain(item, mail, timezone)
+            siblings = [source_node(other)[0] for other in linked_items(db, key) if other['id'] != item['id']]
+        item['mail_reason'] = explain(item, mail, timezone, siblings)
     return items

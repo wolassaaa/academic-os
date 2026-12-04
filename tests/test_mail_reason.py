@@ -44,8 +44,28 @@ def test_date_without_time_asks_for_the_time_on_confirm():
 
 def test_event_notice_without_task_words_suggests_ignoring():
     reason = explain(item('m2:event:2026-12-20:date', title='Guest seminar · event'), message('Guest seminar this Friday'), 'UTC')
-    assert reason['suggestion']['action'] == 'ignore' and reason['suggestion']['code'] == 'ignore_notice'
+    assert reason['suggestion']['action'] == 'ignore' and reason['suggestion']['code'] == 'ignore_event'
     assert any(s['code'] == 'notice_keyword' for s in reason['signals'])
+
+
+def test_event_date_inside_an_assignment_mail_still_suggests_ignoring():
+    reason = explain(item('m2:event:2026-12-20:date', title='Guest seminar · event'), message('ABCD1234 Assignment 2 deadline'), 'UTC')
+    assert reason['suggestion']['code'] == 'ignore_event'
+
+
+def test_unknown_date_next_to_an_explicit_deadline_is_side_information():
+    side = item('m1:unknown:2026-12-22:date')
+    assert explain(side, message('Assignment 2 deadline'), 'UTC', ['deadline'])['suggestion']['code'] == 'ignore_secondary'
+    assert explain(side, message('Assignment 2 deadline'), 'UTC', ['unknown'])['suggestion']['code'] == 'confirm_add_time'
+
+
+def test_detail_view_passes_sibling_roles(tmp_path):
+    core = hub(tmp_path)
+    mail(core)
+    candidate(core, role='deadline')
+    side, _ = candidate(core, role='unknown')
+    reasons = {i['id']: i['mail_reason'] for i in core.get_mail('school:m1')['linked_items']}
+    assert reasons[side['id']]['suggestion']['code'] == 'ignore_secondary'
 
 
 def test_plain_notice_with_unknown_role_suggests_ignoring():
