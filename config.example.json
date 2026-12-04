@@ -11,6 +11,7 @@
   "lease_seconds": 1200,
   "google_proxy": null,
   "google_accounts": [],
+  "imap_accounts": [],
   "feishu": {},
   "moodle": {"enabled": false},
   "local_sources": {},

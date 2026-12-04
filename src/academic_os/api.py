@@ -674,6 +674,7 @@ def create_app(core, remote=False, config_path=None, connections=None):
             raise HTTPException(403, "Configuration is owner-only")
         return {"mode": core.settings.mode, "timezone": core.settings.timezone, "availability": core.settings.availability,
                 "google_accounts": core.settings.google_accounts, "feishu": core.settings.feishu, "notifications": core.settings.notifications,
+                "imap_accounts": [{k: v for k, v in a.items() if k != "secret_ref"} for a in core.settings.imap_accounts],
                 "model": core.settings.model, "google_proxy": core.settings.google_proxy}
 
     @app.get("/api/v1/audit")

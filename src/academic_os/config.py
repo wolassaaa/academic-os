@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 import time as clock
 from dataclasses import asdict, dataclass, field
@@ -9,6 +10,33 @@ from pathlib import Path
 from datetime import time
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
+
+
+IMAP_DEFAULTS = {"host": "imap.gmail.com", "port": 993, "folder": "INBOX"}
+
+
+def imap_account(account):
+    """A normalized copy of one IMAP account. The app password lives only in Credential Manager."""
+    if not isinstance(account, dict):
+        raise ValueError("IMAP accounts must be objects")
+    value = {**IMAP_DEFAULTS, **account}
+    if not isinstance(value.get("id"), str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", value["id"]):
+        raise ValueError("IMAP account ID must be 1–64 letters, digits, '-' or '_'")
+    if not isinstance(value.get("secret_ref"), str) or not value["secret_ref"]:
+        raise ValueError("IMAP accounts require a Credential Manager reference")
+    if not isinstance(value.get("username"), str) or not value["username"].strip():
+        raise ValueError("IMAP accounts require a username")
+    if not isinstance(value["host"], str) or not re.fullmatch(r"[A-Za-z0-9.-]{1,253}", value["host"]):
+        raise ValueError("IMAP host must be a plain host name")
+    if isinstance(value["port"], bool) or not isinstance(value["port"], int) or not 1 <= value["port"] <= 65535:
+        raise ValueError("IMAP port must be 1–65535")
+    folder = value["folder"]
+    if not isinstance(folder, str) or not folder or not folder.isascii() or any(c in folder for c in "\r\n\0"):
+        raise ValueError("IMAP folder must be a non-empty ASCII name such as INBOX")
+    domains = value.get("school_domains")
+    if domains is not None and (not isinstance(domains, list) or not all(isinstance(d, str) and d.strip() and "@" not in d for d in domains)):
+        raise ValueError("School domains must be a list of domain names")
+    return value
 
 
 @dataclass
@@ -30,6 +58,7 @@ class Settings:
     google_proxy: str | None = None
     google_network_mode: str = 'auto'
     google_accounts: list[dict] = field(default_factory=list)
+    imap_accounts: list[dict] = field(default_factory=list)  # app-password IMAP mail; see docs/IMAP.md
     google_oauth_publishing: str = 'testing'  # Google Cloud Audience; 'testing' grants expire after ~7 days
     feishu: dict = field(default_factory=dict)
     notifications: dict = field(default_factory=lambda: {"email_recipients": [], "email_on_failure": True})
@@ -71,6 +100,10 @@ class Settings:
         account_ids = [account["id"] for account in self.google_accounts]
         if len(account_ids) != len(set(account_ids)):
             raise ValueError("Google account IDs must be unique")
+        self.imap_accounts = [imap_account(account) for account in self.imap_accounts]
+        imap_ids = [account["id"] for account in self.imap_accounts]
+        if len(imap_ids) != len(set(imap_ids)) or set(imap_ids) & set(account_ids):
+            raise ValueError("IMAP account IDs must be unique and differ from Google account IDs")
         if sum(bool(c.get("write")) for a in self.google_accounts for c in a.get("calendars", [])) > 1:
             raise ValueError("Select exactly one system-managed writable Google calendar")
         for account in self.google_accounts:
@@ -98,7 +131,7 @@ class Settings:
             elif isinstance(value, list):
                 for child in value:
                     check_secret(child)
-        check_secret([self.google_accounts, self.feishu, self.moodle, self.model])
+        check_secret([self.google_accounts, self.imap_accounts, self.feishu, self.moodle, self.model])
 
     @property
     def database_path(self) -> Path:

@@ -64,6 +64,8 @@ class Connections:
                 'google_proxy': self.core.settings.google_proxy,
                 'google_network_mode': self.core.settings.google_network_mode,
                 'google_accounts': [{k: a[k] for k in ('id', 'email', 'calendars', 'gmail', 'last_checked') if k in a} for a in self.core.settings.google_accounts],
+                # Never the app password: only whether one is stored. Set it with the imap-password CLI command.
+                'imap_accounts': [{**{k: v for k, v in a.items() if k != 'secret_ref'}, 'password_set': self.has_secret(a['secret_ref'])} for a in self.core.settings.imap_accounts],
                 'moodle': {k: v for k, v in self.core.settings.moodle.items() if k != 'secret_ref'},
                 'flows': status}
 

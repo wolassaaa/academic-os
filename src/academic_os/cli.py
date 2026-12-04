@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import getpass
 import json
 import logging
@@ -59,6 +60,19 @@ def parser():
     revoke.add_argument('--name', required=True, help='Revoke all tokens issued with this name')
     secret = commands.add_parser('secret')
     secret.add_argument('name', help='Credential Manager reference; value is prompted invisibly')
+    imap = commands.add_parser('imap-account', help='Add, update or remove an IMAP (app password) mail account; stop the service first (docs/IMAP.md)')
+    imap.add_argument('account_id', help='Local account ID, e.g. personal-gmail')
+    imap.add_argument('--username', help='IMAP login, usually the full Gmail address')
+    imap.add_argument('--host', help='Default imap.gmail.com')
+    imap.add_argument('--port', type=int, help='Default 993 (SSL)')
+    imap.add_argument('--folder', help='Folder to read, default INBOX')
+    imap.add_argument('--school-domain', action='append', help='Sender domain whose mail becomes candidates; repeat for several')
+    imap.add_argument('--remove', action='store_true', help='Remove the account and its stored app password')
+    imap_password = commands.add_parser('imap-password', help='Store (prompted invisibly) or delete the app password of an IMAP account')
+    imap_password.add_argument('account_id')
+    imap_password.add_argument('--delete', action='store_true')
+    imap_test = commands.add_parser('imap-test', help='Log in once and report ok / auth_failed / network_failed')
+    imap_test.add_argument('account_id')
     backup = commands.add_parser('backup')
     backup.add_argument('destination', type=Path)
     restore = commands.add_parser('restore')
@@ -130,6 +144,46 @@ def cutover(core, config, backup_dir, legacy_stopped):
     return {'mode': 'live', 'backup': str(manifest), 'current_calendar_jobs': pushed, 'runtime_started': False}
 
 
+def imap_account(settings, account_id):
+    account = next((a for a in settings.imap_accounts if a['id'] == account_id), None)
+    if account is None:
+        raise ValueError(f'No IMAP account {account_id!r}; add it with imap-account first')
+    return account
+
+
+def save_imap_account(core, config, args):
+    """Configuration only: the app password is never accepted here (see imap-password)."""
+    existing = next((a for a in core.settings.imap_accounts if a['id'] == args.account_id), None)
+    others = [a for a in core.settings.imap_accounts if a['id'] != args.account_id]
+    candidate = copy.deepcopy(core.settings)
+    if args.remove:
+        if existing is None:
+            raise ValueError(f'No IMAP account {args.account_id!r}')
+        candidate.imap_accounts = others
+        action, detail = 'imap.account_removed', {}
+    else:
+        account = dict(existing or {'id': args.account_id, 'secret_ref': 'imap-' + args.account_id})
+        for key in ('username', 'host', 'port', 'folder'):
+            if getattr(args, key) is not None:
+                account[key] = getattr(args, key)
+        if args.school_domain:
+            account['school_domains'] = [d.strip().casefold() for d in args.school_domain]
+        if not account.get('username'):
+            raise ValueError('--username is required for a new IMAP account')
+        candidate.imap_accounts = [*others, account]
+        action = 'imap.account_saved'
+    candidate.__post_init__()
+    candidate.save(config)
+    if args.remove:
+        SecretStore().delete(existing['secret_ref'])
+    else:
+        saved = next(a for a in candidate.imap_accounts if a['id'] == args.account_id)
+        detail = {k: saved.get(k) for k in ('host', 'port', 'folder', 'school_domains')}
+    with core.db.transaction() as db:
+        core.audit(db, 'owner:cli', action, args.account_id, detail)
+    return {'account': args.account_id, 'saved': not args.remove, 'removed': bool(args.remove), **detail}
+
+
 def main(argv=None):
     args = parser().parse_args(argv)
     logging.basicConfig(level=logging.INFO, stream=sys.stderr)
@@ -179,6 +233,28 @@ def main(argv=None):
             username = Auth(Database(settings.database_path), settings).reset_password(args.username, password)
             print(f'Password reset for {username}. Local and remote browser sessions revoked.')
             return 0
+        if args.command == 'imap-password':
+            # Credential Manager only; a running service picks the new password up at its next sync.
+            account = imap_account(settings, args.account_id)
+            if args.delete:
+                SecretStore().delete(account['secret_ref'])
+                print(f'App password of IMAP account {args.account_id} deleted.')
+                return 0
+            # Google shows app passwords in groups of four; the spaces are not part of the password.
+            value = ''.join(getpass.getpass('App password (spaces ignored, never shown or logged): ').split())
+            if not value:
+                raise ValueError('App password must not be empty')
+            SecretStore().set(account['secret_ref'], value)
+            print(f'App password stored in Credential Manager. Check it with: imap-test {args.account_id}')
+            return 0
+        if args.command == 'imap-test':
+            from .imap_source import test_connection
+            result = test_connection(imap_account(settings, args.account_id), SecretStore())
+            text = json.dumps({'account': args.account_id, 'result': result,
+                               'message': {'ok': '成功', 'auth_failed': '认证失败', 'network_failed': '网络失败'}[result]}, ensure_ascii=False)
+            encoding = getattr(sys.stdout, 'encoding', None) or 'utf-8'
+            print(text.encode(encoding, 'replace').decode(encoding))
+            return 0 if result == 'ok' else 1
         if args.command == 'run':
             stop = threading.Event()
             previous = {}
@@ -219,6 +295,9 @@ def main(argv=None):
                 # A GBK console (Chinese Windows) cannot encode every character; degrade instead of failing the report.
                 encoding = getattr(sys.stdout, 'encoding', None) or 'utf-8'
                 print(text.encode(encoding, 'replace').decode(encoding))
+                return 0
+            if args.command == 'imap-account':
+                print(json.dumps(save_imap_account(core, config, args), ensure_ascii=False))
                 return 0
             if args.command == 'token-revoke':
                 with core.db.transaction() as db:

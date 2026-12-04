@@ -185,13 +185,18 @@ class Notifications:
                 channels.append('email')
             open_incident = self.core.db.get_meta('auth-incident:' + aid)
             # Alert on transitions only: core keeps an opened incident in reauthorization_required until a real success.
-            if state['state'] == 'reauthorization_required' and not open_incident:
+            if state['state'] == 'reauthorization_required' and not open_incident and state.get('kind') == 'imap':
+                document = {'title': f'需要重新设置应用专用密码 · {label}', 'body': f"IMAP 登录失败（{', '.join(state['failing_sources'])}），邮件已停止更新。\n应用专用密码可能已被撤销、Google 账号密码已修改，或尚未设置。\n请在 Google 账号里生成新的应用专用密码，然后在本机运行 imap-password {aid}，再用 imap-test {aid} 检查。", 'kind': 'auth'}
+                for channel in channels:
+                    self.queue(channel, document, f"auth-required:{channel}:{aid}:{state['incident']}")
+                self.core.db.set_meta('auth-incident:' + aid, {'incident': state['incident'], 'opened_at': utcnow(), 'sources': state['failing_sources']})
+            elif state['state'] == 'reauthorization_required' and not open_incident:
                 document = {'title': f'需要重新授权 · {label}', 'body': f"Google 授权已失效（{', '.join(state['failing_sources'])}），邮件/日历已停止更新。\n请在 Academic OS 设置 → 账号连接中点击“修复授权”。" + ('\n当前 OAuth 应用仍为 Testing 状态，授权约 7 天失效；发布到 In production 后才能长期有效。' if state['publishing'] == 'testing' else ''), 'kind': 'auth'}
                 for channel in channels:
                     self.queue(channel, document, f"auth-required:{channel}:{aid}:{state['incident']}")
                 self.core.db.set_meta('auth-incident:' + aid, {'incident': state['incident'], 'opened_at': utcnow(), 'sources': state['failing_sources']})
             elif state['state'] != 'reauthorization_required' and open_incident:
-                document = {'title': f'授权已恢复 · {label}', 'body': '邮件/日历采集已恢复。', 'kind': 'auth'}
+                document = {'title': f'授权已恢复 · {label}', 'body': '邮件采集已恢复。' if state.get('kind') == 'imap' else '邮件/日历采集已恢复。', 'kind': 'auth'}
                 incident = open_incident.get('incident') if isinstance(open_incident, dict) else open_incident
                 for channel in channels:
                     self.queue(channel, document, f'auth-recovered:{channel}:{aid}:{incident}')

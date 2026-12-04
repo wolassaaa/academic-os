@@ -31,7 +31,47 @@ def message_text(part):
     walk(part)
     if text_parts:
         return "\n".join(text_parts)[:200000]
-    return html.unescape(re.sub("<[^>]+>", " ", "\n".join(html_parts)))[:200000]
+    return html_text("\n".join(html_parts))
+
+
+def html_text(value):
+    value = re.sub(r"(?is)<(style|script)\b.*?</\1\s*>", " ", value)
+    return html.unescape(re.sub("<[^>]+>", " ", value))[:200000]
+
+
+DEFAULT_SCHOOL_DOMAINS = ["hkbu.edu.hk", "life.hkbu.edu.hk"]
+
+
+def school_sender(account, sender):
+    domain = parseaddr(sender)[1].casefold().rpartition("@")[2]
+    return any(domain == d.casefold() or domain.endswith("." + d.casefold()) for d in account.get("school_domains", DEFAULT_SCHOOL_DOMAINS))
+
+
+def store_mail(core, account, mail):
+    """Persist one message document and, for school senders, ingest candidates and queue arrival notices.
+
+    Shared by the Gmail API and IMAP sources: both ingest as ``gmail:<account>`` so review, triage and the
+    mail board treat them alike. ``ingested`` is set last, so an interrupted message is retried."""
+    account_id, mid = account["id"], mail["key"]
+    mail["date_nodes"] = extract_date_nodes(mail["subject"] + "\n" + mail["body"], core.settings.timezone)
+    with core.db.transaction() as db:
+        db.execute("INSERT OR REPLACE INTO mail VALUES(?,?,?,?)", (mid, account_id, dumps(mail), mail["received_at"]))
+    # Only school notifications become candidate academic items. Other mail stays searchable.
+    school_mail = school_sender(account, mail["from"])
+    if school_mail:
+        core.ingest("gmail:" + account_id, email_records(mail, mail["date_nodes"]))
+    if school_mail and core.settings.notifications.get("mail_alerts", True):
+        from .notifications import Notifications
+        notices = Notifications(core)
+        document = {"title": "学校新邮件 · " + mail["subject"], "body": f"账号：{account_id}\n发件人：{mail['from']}\n候选日期节点：{len(mail['date_nodes'])}。模型分析关闭，请在邮件工作台核对。"}
+        notices.queue("workbench", document, "mail:workbench:" + mid)
+        if core.settings.feishu.get("chat_id"):
+            notices.queue("feishu", document, "mail:feishu:" + mid)
+        if "IMPORTANT" in mail.get("labels", []) and core.settings.notifications.get("email_recipients"):
+            notices.queue("email", document, "mail:email:" + mid)
+    mail["ingested"] = True
+    with core.db.transaction() as db:
+        db.execute("UPDATE mail SET document=? WHERE id=?", (dumps(mail), mid))
 
 
 def collect_gmail(core, account, client, budget_seconds=300, max_pages=1000):
@@ -79,26 +119,7 @@ def collect_gmail(core, account, client, budget_seconds=300, max_pages=1000):
                 mail = {"id": entry["id"], "key": mid, "account": account_id, "subject": headers.get("subject", "(无主题)"),
                     "from": headers.get("from", ""), "body": message_text(raw.get("payload", {})),
                     "received_at": datetime.fromtimestamp(int(raw.get("internalDate", 0)) / 1000, timezone.utc).isoformat(), "analysis_status": "disabled", "labels": raw.get("labelIds", [])}
-            mail["date_nodes"] = extract_date_nodes(mail["subject"] + "\n" + mail["body"], core.settings.timezone)
-            with core.db.transaction() as db:
-                db.execute("INSERT OR REPLACE INTO mail VALUES(?,?,?,?)", (mid, account_id, dumps(mail), mail["received_at"]))
-            # Only school notifications become candidate academic items. Other mail stays searchable.
-            sender_domain = parseaddr(mail["from"])[1].casefold().rpartition("@")[2]
-            school_mail = any(sender_domain == domain.casefold() or sender_domain.endswith("." + domain.casefold()) for domain in account.get("school_domains", ["hkbu.edu.hk", "life.hkbu.edu.hk"]))
-            if school_mail:
-                core.ingest("gmail:" + account_id, email_records(mail, mail["date_nodes"]))
-            if school_mail and core.settings.notifications.get("mail_alerts", True):
-                from .notifications import Notifications
-                notices = Notifications(core)
-                document = {"title": "学校新邮件 · " + mail["subject"], "body": f"账号：{account_id}\n发件人：{mail['from']}\n候选日期节点：{len(mail['date_nodes'])}。模型分析关闭，请在邮件工作台核对。"}
-                notices.queue("workbench", document, "mail:workbench:" + mid)
-                if core.settings.feishu.get("chat_id"):
-                    notices.queue("feishu", document, "mail:feishu:" + mid)
-                if "IMPORTANT" in mail.get("labels", []) and core.settings.notifications.get("email_recipients"):
-                    notices.queue("email", document, "mail:email:" + mid)
-            mail["ingested"] = True
-            with core.db.transaction() as db:
-                db.execute("UPDATE mail SET document=? WHERE id=?", (dumps(mail), mid))
+            store_mail(core, account, mail)
             count += 1
         token = result.get("nextPageToken")
         if not token:

@@ -17,6 +17,10 @@ class Conflict(ValueError):
     pass
 
 
+# Source error codes that mean the owner must act (re-run OAuth, or set a new IMAP app password).
+REAUTHORIZATION_CODES = {'google_reauthorization_required', 'imap_reauthorization_required'}
+
+
 def utcnow():
     return datetime.now(timezone.utc).isoformat()
 
@@ -440,29 +444,33 @@ class Core:
         testing = self.settings.google_oauth_publishing == 'testing'
         with self.db.connect() as db:
             incidents = {k[len('auth-incident:'):]: json.loads(v) for k, v in db.execute("SELECT key,value FROM meta WHERE key LIKE 'auth-incident:%'")}
+        # Only currently configured sources: rows of a deselected calendar or disabled Gmail are never pruned.
+        accounts = [('google', account, {'google:' + account['id']} | ({'gmail:' + account['id']} if account.get('gmail', True) else set()) | {
+                        f"calendar:google:{account['id']}:{c['id']}" for c in account.get('calendars', []) if c.get('read', True) or c.get('write')})
+                    for account in self.settings.google_accounts]
+        # IMAP (app password) accounts report under gmail:<id> too; they have no OAuth age to track.
+        accounts += [('imap', account, {'gmail:' + account['id']}) for account in self.settings.imap_accounts]
         out = []
-        for account in self.settings.google_accounts:
+        for kind, account, configured in accounts:
             aid = account['id']
-            # Only currently configured sources: rows of a deselected calendar or disabled Gmail are never pruned.
-            configured = {'google:' + aid} | ({'gmail:' + aid} if account.get('gmail', True) else set()) | {
-                f"calendar:google:{aid}:{c['id']}" for c in account.get('calendars', []) if c.get('read', True) or c.get('write')}
             mine = [s for s in sources if s['id'] in configured]
-            failing = [s for s in mine if s['status'] == 'error' and s.get('error') == 'google_reauthorization_required']
+            failing = [s for s in mine if s['status'] == 'error' and s.get('error') in REAUTHORIZATION_CODES]
             opened = incidents.get(aid) if isinstance(incidents.get(aid), dict) else None
             last_ok = max((t for t in (moment(s.get('last_success')) for s in mine if s['status'] == 'ok') if t), default=None)
             still_open = opened and not (last_ok and moment(opened.get('opened_at')) and last_ok > moment(opened['opened_at']))
-            authorized = moment(account.get('authorized_at'))
+            authorized = moment(account.get('authorized_at')) if kind == 'google' else None
             expires = authorized + timedelta(days=7) if testing and authorized else None
             if failing or still_open:
                 state = 'reauthorization_required'
-            elif not testing:
+            elif kind == 'imap' or not testing:
                 state = 'ok'
             elif not authorized:
                 state = 'unknown_age'
             else:
                 state = 'expiring' if datetime.now(timezone.utc) >= expires - timedelta(days=2) else 'ok'
             incident = opened['incident'] if opened else (min((s.get('last_success') or 'never') for s in failing) if failing else None)
-            out.append({'account_id': aid, 'email': account.get('email'), 'state': state, 'publishing': self.settings.google_oauth_publishing,
+            out.append({'account_id': aid, 'kind': kind, 'email': account.get('email' if kind == 'google' else 'username'), 'state': state,
+                        'publishing': self.settings.google_oauth_publishing if kind == 'google' else None,
                         'authorized_at': authorized.isoformat() if authorized else None, 'expires_estimate': expires.isoformat() if expires else None,
                         'failing_sources': sorted(s['id'] for s in failing) or (opened or {}).get('sources', []), 'incident': incident})
         return out
