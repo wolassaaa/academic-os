@@ -37,5 +37,6 @@ def email_records(message, nodes):
         result.append({"source_id": source_id, "title": f"{message.get('subject') or '(无主题)'} · {node['role']}",
                        "course": message.get("course", ""), "kind": "event" if node["role"] == "event" else "task",
                        "due_at": node["due_at"], "review_state": "needs_analysis", "evidence_text": node["context"],
-                       "url": "https://mail.google.com/mail/u/0/#all/" + message["id"]})
+                       # IMAP mail from a non-Gmail server carries url="" (no web link); Gmail IDs open in Gmail.
+                       "url": message["url"] if "url" in message else "https://mail.google.com/mail/u/0/#all/" + message["id"]})
     return result

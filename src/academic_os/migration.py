@@ -429,7 +429,7 @@ def restore_data(core, backup: Path):
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
     core.settings = restored_settings
-    references = {account["secret_ref"] for account in core.settings.google_accounts}
+    references = {account["secret_ref"] for account in [*core.settings.google_accounts, *core.settings.imap_accounts]}
     references.update(value["secret_ref"] for value in (core.settings.moodle, core.settings.feishu) if value.get("secret_ref"))
     missing = []
     from .security import SecretStore
