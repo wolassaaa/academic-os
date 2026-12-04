@@ -12,17 +12,33 @@
 
 初始为 shadow、模型分析关闭，包内没有真实账号凭据或学业数据。程序首次启动后才在同目录创建 `config.json` 和 `data`。关闭程序后可以备份此目录；Windows Credential Manager 中的凭据不随文件夹复制，需要在新电脑重新授权。已有 Hermes 数据按运行手册导入，不自动覆盖。
 
-## 已有预览与升级
+## 升级与回滚
 
-本轮新增课程／作业／小组多标签和含邮件正文摘录的简报。标签在“高级核对工具 → 标签管理”创建，在“作业与截止 → 标签”多选；归档保留历史。邮件页“生成内容简报”沿用当前筛选，正文截断会明示，完整原文仍可单独打开。每天 9 点后运行中的工作台保存一份最近邮件内容简报；没有新增外部正文投递。
+v1.0 起按下面的步骤升级。2026-12-05 在复制数据上实际演练过 v0.10 → v1.0 → 回滚 → 再升级，记录见 [DRILL-v1.0.md](DRILL-v1.0.md)。
 
-数据库首次增加标签／feed 扩展前自动保存 `data/backups/before-tags-digest-*.sqlite3`；邮件分类迁移另有 mail-triage 备份。回退旧程序时先停止后台并恢复对应升级前数据库整份备份；只回退源码或 EXE 不等于回退数据库。旧程序不理解新标签关系，不应直接继续写升级后的数据库。
+**升级**
 
-默认管理端口 8765、只读端口 8766；桌面启动若端口被占用会自动选择空闲端口，启动窗口显示实际地址。同一数据目录重复打开会验证已有后台并打开其工作台。不同数据目录仍是不同实例，不能同时开启同一账号的 live 写入。程序不会杀死其他进程。CLI/服务仍使用配置端口，避免改变既有 HTTPS 转发。升级前停止程序并备份 `data` 与配置，把新版解压到新目录后按备份恢复流程迁移；不要用构建脚本覆盖正在使用的目录。
+1. 在启动窗口点“停止并退出”。不要直接结束进程：强制结束会留下 Worker 租约，下次启动要等它过期（默认 20 分钟）。
+2. 把旧版文件夹里的 `config.json` 和整个 `data` 文件夹**复制**一份到别处，例如 `D:/Backup/AcademicOS-2026-12-25`。也可以额外用旧版执行 `./AcademicOS.exe --cli --config config.json backup <新的空目录>`。v0.10 → v1.0 的迁移不会自动生成升级前备份。
+3. 把新版 ZIP 解压到**新的文件夹**，把 `config.json` 和 `data` 复制进去。不要解压覆盖正在用的文件夹，也不要用构建脚本输出到它。
+4. 双击新版 `AcademicOS.exe`。首次启动会自动迁移数据库（v1.0 新增 KPI 历史相关的三张表）。凭据在 Windows 凭据管理器里，不随文件夹走，同一台电脑上不用重新授权。
+
+**回滚**
+
+数据库被新版迁移过以后，**不能**在原目录上用旧版 `restore` 恢复：旧版会报 `incompatible_backup_schema`。可用的两种方式：
+
+- **方式 B（推荐）**：停止新版 → 回到旧版文件夹，用第 2 步复制出来的 `data` 和 `config.json` 替换 → 启动旧版。升级后产生的新数据会丢失。
+- **方式 A**：新建一个空目录，放一份 `config.json` 并把其中的 `data_dir` 改成这个新目录下的 `data`，然后用旧版执行 `--cli --config <新目录>/config.json restore <第 2 步的备份目录>`，再用这个配置启动。恢复会使所有浏览器会话失效，需要重新登录。
+
+只换回旧版 EXE、不换数据库，旧版也能打开，但它不维护新表，以后再升级时 KPI 历史会断档，不建议这样做。
+
+**更早版本的说明**：从更早的预览版升级时，数据库首次增加标签／feed 扩展前会自动保存 `data/backups/before-tags-digest-*.sqlite3`；邮件分类迁移另有 mail-triage 备份。旧程序不理解新标签关系，不应直接继续写升级后的数据库。标签在“高级核对工具 → 标签管理”创建，在“作业与截止 → 标签”多选；邮件页“生成内容简报”沿用当前筛选。
+
+默认管理端口 8765、只读端口 8766；桌面启动若端口被占用会自动选择空闲端口，启动窗口显示实际地址。同一数据目录重复打开会验证已有后台并打开其工作台。不同数据目录仍是不同实例，不能同时开启同一账号的 live 写入。程序不会杀死其他进程。CLI/服务仍使用配置端口，避免改变既有 HTTPS 转发。
 
 本包不会注册 Windows 服务、修改开机启动或发布 Funnel。保持小窗口运行即可试用；远程看板使用配置中的实际 dashboard_port 独立入口。正式无人值守部署的 SCM、HTTPS 和第二台物理电脑验收仍按 [部署文档](DEPLOYMENT.md) 与 [运维文档](OPERATIONS.md) 完成；便携启动器不是 SCM 服务安装器。
 
-Google 登录组件随包提供，网络默认自动检测；普通用户无需上传 JSON 或填写代理。Google 的应用发布状态与验证状态是云端条件，参见 [长期授权与发布检查](GOOGLE-AUTH-RELEASE.md)。登录成功不代表应用已通过 Google 验证。
+v1.0 公开发布包**不带** Google OAuth 客户端。每个人用自己的 Google Cloud 项目建桌面客户端，在“账号与同步”里上传 JSON，步骤见 [自建 Google OAuth 客户端](GOOGLE-AUTH-RELEASE.md)。网络默认自动检测，一般不用填代理。
 
 ## 高级入口
 
@@ -38,11 +54,17 @@ Google 登录组件随包提供，网络默认自动检测；普通用户无需�
 
 `--diagnose` 只使用临时数据和本机 HTTP，检查内置 GUI、TLS 证书、Credential Manager 后端、MCP、启动/停止/重启、8 位登录、持久化、只读权限、Markdown、Moodle 独立进程及模型关闭；不读取你的账号凭据，不访问学校服务。
 
+已知问题：用 `-SelfHosted` 构建的包（v1.0 公开发布包）运行 `--diagnose` 会在“包内 OAuth 客户端”这一项断言失败，其余检查不会执行。修复前请以正常启动和 `check` 为准。
+
 ## 开发者重建
 
 ```powershell
 .venv/Scripts/python.exe -m pip install '.[build]'
-./scripts/build-portable.ps1
+./scripts/build-portable.ps1 -SelfHosted -OutputRoot dist/release-v1.0.0
+Compress-Archive -Path dist/release-v1.0.0/AcademicOS -DestinationPath dist/release-v1.0.0/AcademicOS-v1.0.0-win-x64.zip
+(Get-FileHash dist/release-v1.0.0/AcademicOS-v1.0.0-win-x64.zip -Algorithm SHA256).Hash.ToLower() + '  AcademicOS-v1.0.0-win-x64.zip' | Set-Content -Encoding ascii dist/release-v1.0.0/AcademicOS-v1.0.0-win-x64.zip.sha256
 ```
+
+公开 Release 必须加 `-SelfHosted`：不加时脚本会从构建机的凭据管理器导出维护者的 OAuth 客户端打进包里，只适合维护者自用的私有包。在 2026-12-05 的预演里，构建约 52 秒，文件夹约 47 MB，ZIP 约 25 MB。
 
 构建使用 PyInstaller 6.22.3 文件夹模式，运行时随包附带。[上游说明](https://pyinstaller.org/en/stable/operating-mode.html)。构建输出限于项目 `dist` 子目录；若目标含用户配置、数据或数据库，脚本拒绝覆盖。依赖许可随 `licenses` 文件夹保留。当前验证为本机 Windows x64 的独立目录与去除 Python PATH 的运行测试，不等同于第二台物理电脑验证。
