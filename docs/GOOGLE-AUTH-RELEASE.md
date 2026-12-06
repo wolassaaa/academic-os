@@ -72,8 +72,7 @@ Data Access 页面里可以不手动添加 scope，Academic OS 在授权时会�
 ## 第 5 步：填进 Academic OS
 
 1. 启动 Academic OS，登录本机工作台 `http://127.0.0.1:8765`，进入“账号与同步”。
-2. 在“Google 账号与日历”里展开 **高级维护：应用组件与网络**，在“Google 桌面客户端 JSON”处选择刚下载的文件。看到“Google 客户端已保存，可以登录账号”就好了。
-   - 上传前页面可能显示“安装包缺少应用登录组件，请使用完整的新版安装包”。对自部署来说这条提示的意思是“还没上传客户端”，上传后就会消失，不需要换安装包。
+2. 在“Google 账号与日历”里，红色提示“还没有上传 Google 桌面客户端”下面有文件选择框，选刚下载的 JSON。看到“Google 客户端已保存，可以登录账号”就好了。以后要换客户端，在 **高级维护：应用组件与网络** 里重新上传。
 3. 点 **登录 Google 账号**，在系统浏览器里选账号、同意权限，页面会自动回到工作台。
 4. 点账号旁的 **检查连接 / 选择日历**，选要读取的日历，以及唯一一个用来写入学习块的日历（shadow 模式下只预览不写入）。
 5. 告诉 Academic OS 你的发布状态，它据此估算授权什么时候过期、提前提醒：
@@ -102,7 +101,7 @@ Data Access 页面里可以不手动添加 scope，Academic OS 在授权时会�
 
 - v1.0 公开发布包用 `./scripts/build-portable.ps1 -SelfHosted` 构建，**不打包任何 OAuth 客户端**。
 - 不加 `-SelfHosted` 时，构建脚本仍会从构建机的凭据管理器导出 `google-oauth-client` 并打进包里。这个模式只用于维护者自己的私有包，不能用于公开 Release：它会把维护者的客户端密钥随 ZIP 公开，而且陌生人用它登录会受维护者项目的测试用户和验证状态限制。
-- 自部署包的已知问题：`AcademicOS.exe --diagnose` 仍要求包里带客户端，会在 `portable_check.py` 的断言处失败。见 [v1.0 发布说明](RELEASE-v1.0.md#已知限制)。
+- `AcademicOS.exe --diagnose` 会识别自部署包：包里没有客户端时，检查项是 `self_hosted_no_bundled_client`（确认没有夹带任何客户端），有客户端时是 `fresh_credential_store_bundled_client`。
 
 ## 维护者记录（历史）
 

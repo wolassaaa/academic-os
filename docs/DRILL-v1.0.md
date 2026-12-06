@@ -17,7 +17,7 @@
 
 构建日志只有两条无害警告（`pycparser.lextab`、`pycparser.yacctab` 隐藏导入找不到）。
 
-`AcademicOS.exe --diagnose` 在自部署包上**失败**：`portable_check.py` 第 108 行断言包里一定有 OAuth 客户端。这是自部署方案和旧诊断假设的冲突，不影响正常启动。修法见 [发布说明](RELEASE-v1.0.md#已知限制)。
+`AcademicOS.exe --diagnose` 在自部署包上**失败**：`portable_check.py` 第 108 行断言包里一定有 OAuth 客户端。这是自部署方案和旧诊断假设的冲突，不影响正常启动。**12/06 已修复**：诊断改为识别自部署包，检查项 `self_hosted_no_bundled_client`；冻结后重建正式包时复跑。
 
 ## 2. 升级与回滚演练
 
@@ -41,7 +41,7 @@
 
 1. **原地 restore 回滚不可用（第 6 步）。** 用户文档改为：升级前停止程序，整份复制 `data` 文件夹和 `config.json`；回滚时用方式 B（换回文件夹），或方式 A（旧版 restore 到新目录）。已写进 [PORTABLE.md](PORTABLE.md#升级与回滚)。
 2. **强制结束进程会留下 Worker 租约。** 第一次演练用强制结束停掉旧版，紧接着启动新版时，HTTP 端口先起来，随后日志报 `worker failed: RuntimeError`，进程退出。把演练配置的租约缩短到 30 秒并在每次强制结束后等它过期，就不再出现，所以判断是上一个进程的 Worker 租约还没到期（代码里对应 `Another Academic OS worker is already active`）。租约默认 1200 秒（[DEPLOYMENT.md](DEPLOYMENT.md) 已有说明）。正常使用请用启动窗口的“停止并退出”；如果进程被强制结束，等租约过期（默认 20 分钟）再启动。
-3. **`--diagnose` 与自部署包冲突**（见第 1 节）。
+3. **`--diagnose` 与自部署包冲突**（见第 1 节，12/06 已修复）。
 4. 凭据管理器按 Windows 用户共享，不随数据目录回滚。演练没有用到任何凭据。
 
 ## 4. 还没做的（#6 其余项）

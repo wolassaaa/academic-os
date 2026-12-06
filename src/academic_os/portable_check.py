@@ -10,6 +10,23 @@ import threading
 import time
 
 
+def diagnose_oauth_client(connection, secrets, bundled_path):
+    """Packages built with an application client must load it into a fresh store;
+    self-hosted packages (build-portable.ps1 -SelfHosted) must ship no client at all."""
+    configured = connection.summary()['google_client_configured']
+    if Path(bundled_path).exists():
+        assert configured
+        bundled = json.loads(secrets.get('google-oauth-client'))
+        assert set(bundled) == {'client_id', 'client_secret'}
+        return ['fresh_credential_store_bundled_client']
+    assert not configured
+    try:
+        secrets.get('google-oauth-client')
+    except RuntimeError:
+        return ['self_hosted_no_bundled_client']
+    raise AssertionError('self_hosted_client_present')
+
+
 def diagnose_mail_triage(directory):
     from datetime import datetime, timedelta, timezone
     from .config import Settings
@@ -105,12 +122,11 @@ def diagnose():
 
         isolated_secrets = EmptyCredentialStore()
         connection = Connections(core, config, isolated_secrets)
-        assert connection.summary()['google_client_configured']
+        from . import connections as connections_module
+        checks += diagnose_oauth_client(connection, isolated_secrets, Path(connections_module.__file__).with_name('oauth-client.json'))
         assert not settings.google_accounts and not settings.moodle
-        bundled = json.loads(isolated_secrets.get('google-oauth-client'))
-        assert set(bundled) == {'client_id', 'client_secret'}
         assert settings.google_network_mode == 'auto'
-        checks += ['fresh_credential_store_bundled_client', 'no_personal_tokens', 'automatic_network_default']
+        checks += ['no_personal_tokens', 'automatic_network_default']
         failures = []
         for restart in range(2):
             stop = threading.Event()
