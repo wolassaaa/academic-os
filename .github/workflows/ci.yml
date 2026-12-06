@@ -40,9 +40,11 @@ jobs:
           node tests/board_focus.test.cjs .
           node tests/board_mail.test.cjs .
           node tests/board_mail_review.test.cjs .
+          node tests/board_mail_reason.test.cjs .
           node tests/board_status.test.cjs .
           node tests/board_history.test.cjs .
           node tests/board_reopen.test.cjs .
+          node tests/board_now.test.cjs .
       - name: Unit and integration regressions
         env:
           PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'

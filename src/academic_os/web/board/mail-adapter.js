@@ -32,12 +32,13 @@
       if(!data||data.key!==key||!Array.isArray(data.linked_items)||(data.body!=null&&typeof data.body!=='string')||data.linked_items.some(i=>!i||typeof i.id!=='string'||typeof i.title!=='string'||!Number.isInteger(i.version)))throw new MailError('schema');
       return {...data,username:user.username,canReview:user.canReview,timezone:context.timezone};
     }
-    async function review(item,action,changes,operationKey,username){
+    async function review(item,action,changes,operationKey,username,reason){
       if(readonly(sessionInfo))throw new MailError('remote');
       if(!sessionInfo?.authenticated)throw new MailError('auth');
       if(!sessionInfo.csrf_token||sessionInfo.username!==username)throw new MailError('permission');
       if(!item||typeof item.id!=='string'||!Number.isInteger(item.version)||!['confirm','ignore','restore'].includes(action)||!operationKey)throw new MailError('invalid');
-      let r;try{r=await transport('/api/v1/items/'+encodeURIComponent(item.id)+'/mail-review',{method:'POST',credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(15000),headers:{'Content-Type':'application/json','X-CSRF-Token':sessionInfo.csrf_token,'Idempotency-Key':operationKey},body:JSON.stringify({action,expected_version:item.version,changes})});}catch{throw new MailError('uncertain');}
+      if(reason&&(action!=='ignore'||!['not_task','duplicate','handled','other'].includes(reason)))throw new MailError('invalid');
+      let r;try{r=await transport('/api/v1/items/'+encodeURIComponent(item.id)+'/mail-review',{method:'POST',credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(15000),headers:{'Content-Type':'application/json','X-CSRF-Token':sessionInfo.csrf_token,'Idempotency-Key':operationKey},body:JSON.stringify({action,expected_version:item.version,changes,...(reason?{reason}:{})})});}catch{throw new MailError('uncertain');}
       if(r.status===401){sessionInfo=null;throw new MailError('auth');}if(r.status===403)throw new MailError('permission');if(r.status===409)throw new MailError('conflict');if(r.status>=500)throw new MailError('uncertain');if(!r.ok)throw new MailError('invalid');
       let value;try{value=await r.json();}catch{throw new MailError('uncertain');}
       const target={confirm:'confirmed',ignore:'ignored',restore:'pending'}[action];

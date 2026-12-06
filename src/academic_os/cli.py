@@ -70,6 +70,16 @@ def parser():
     kpi.add_argument('--days', type=int, default=7)
     kpi.add_argument('--markdown', action='store_true', help='Print Markdown instead of JSON')
     kpi.add_argument('--save', action='store_true', help='Also write data/exports/kpi-YYYY-Www.md')
+    replay = commands.add_parser('replay', help='Read-only semester replay: missed deadlines, coverage, mail precision, plan coverage '
+                                 '(service stopped; use /api/v1/replay or MCP replay_report while running)')
+    replay.add_argument('--from', dest='start', required=True, help='First day, YYYY-MM-DD (local timezone)')
+    replay.add_argument('--to', dest='end', required=True, help='Last day, YYYY-MM-DD (inclusive)')
+    replay.add_argument('--markdown', action='store_true', help='Print Markdown instead of JSON')
+    replay.add_argument('--save', action='store_true', help='Also write data/exports/replay-FROM-TO.md')
+    replay.add_argument('--mail-dry-run', metavar='ACCOUNT_ID', help='Also read the school mail in the window from Gmail (read-only) and '
+                        'write candidates to data/exports/replay-mail-FROM-TO.csv for labelling; nothing enters the database')
+    replay.add_argument('--max-messages', type=int, default=3000, help='Upper bound for the mail dry run (default 3000)')
+    replay.add_argument('--mail-labels', type=Path, help='Labelled dry-run CSV (default: data/exports/replay-mail-FROM-TO.csv)')
     kit = commands.add_parser('agent-kit', help='MCP config fragment for an agent on another machine or a cloud PC; never prints a token')
     kit.add_argument('--agent', choices=['hermes', 'openclaw', 'generic'], required=True)
     kit.add_argument('--url', required=True, help='Agent gateway address as the agent sees it, e.g. https://host.tailnet.ts.net:8443/mcp')
@@ -128,6 +138,33 @@ def cutover(core, config, backup_dir, legacy_stopped):
     core.settings.mode = 'live'
     core.settings.save(config)
     return {'mode': 'live', 'backup': str(manifest), 'current_calendar_jobs': pushed, 'runtime_started': False}
+
+
+def print_text(text):
+    # A GBK console (Chinese Windows) cannot encode every character; degrade instead of failing the report.
+    encoding = getattr(sys.stdout, 'encoding', None) or 'utf-8'
+    print(text.encode(encoding, 'replace').decode(encoding))
+
+
+def replay_command(core, args):
+    from .replay import mail_dry_run, render_markdown, replay_report, save_markdown
+    dry_run = None
+    if args.mail_dry_run:
+        if not 1 <= args.max_messages <= 20000:
+            raise ValueError('--max-messages must be 1–20000')
+        account = next((a for a in core.settings.google_accounts if a['id'] == args.mail_dry_run), None)
+        if account is None:
+            raise ValueError('Unknown Google account id for --mail-dry-run')
+        from .providers import Google
+        provider = Google(SecretStore(), account['secret_ref'], core.settings.google_proxy, network_mode=core.settings.google_network_mode)
+        try:
+            dry_run = mail_dry_run(core, account, provider, args.start, args.end, max_messages=args.max_messages)
+        finally:
+            provider.http.close()
+    report = replay_report(core, args.start, args.end, labels=args.mail_labels, dry_run=dry_run)
+    if args.save:
+        report['saved_to'] = str(save_markdown(core, report))
+    return render_markdown(report) if args.markdown else json.dumps(report, ensure_ascii=False, indent=2)
 
 
 def main(argv=None):
@@ -219,6 +256,9 @@ def main(argv=None):
                 # A GBK console (Chinese Windows) cannot encode every character; degrade instead of failing the report.
                 encoding = getattr(sys.stdout, 'encoding', None) or 'utf-8'
                 print(text.encode(encoding, 'replace').decode(encoding))
+                return 0
+            if args.command == 'replay':
+                print_text(replay_command(core, args))
                 return 0
             if args.command == 'token-revoke':
                 with core.db.transaction() as db:

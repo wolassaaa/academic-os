@@ -6,6 +6,7 @@ good week.
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 
 from . import history
@@ -47,8 +48,8 @@ def weekly_report(core, now=None, days=7):
     since = start.isoformat()
     health = core.health()
     with core.db.connect() as db:
-        reviews = dict(db.execute(
-            "SELECT action,COUNT(*) FROM audit WHERE action IN ('mail.confirm','mail.ignore') AND created_at>=? GROUP BY action", (since,)).fetchall())
+        reviews = db.execute(
+            "SELECT action,document FROM audit WHERE action IN ('mail.confirm','mail.confirm_edited','mail.ignore') AND created_at>=?", (since,)).fetchall()
         auth_alerts = db.execute(
             "SELECT COUNT(*) FROM notifications WHERE unique_key LIKE 'auth-required:workbench:%' AND created_at>=?", (since,)).fetchone()[0]
         agent_alerts = dict(db.execute(
@@ -74,14 +75,7 @@ def weekly_report(core, now=None, days=7):
     else:
         kpis['R3_push_latency_p95_seconds'] = not_measured('no agent acknowledgements (mail_feed consumer) in the latency window')
 
-    # R4: of the mail candidates reviewed in the window, how many became to-dos.
-    confirmed, ignored = reviews.get('mail.confirm', 0), reviews.get('mail.ignore', 0)
-    if confirmed + ignored:
-        precision = round(confirmed / (confirmed + ignored), 3)
-        kpis['R4_mail_candidate_precision'] = {'value': precision, 'confirmed': confirmed, 'ignored': ignored,
-                                               'target': TARGETS['R4_mail_candidate_precision'], 'verdict': verdict(precision, TARGETS['R4_mail_candidate_precision'])}
-    else:
-        kpis['R4_mail_candidate_precision'] = not_measured('no mail candidates confirmed or ignored in the window')
+    kpis['R4_mail_candidate_precision'] = mail_precision(reviews)
 
     # R5: formal open items due in the next 7 days that already have a study block.
     horizon = now + timedelta(days=7)
@@ -146,6 +140,34 @@ def weekly_report(core, now=None, days=7):
                                 'target': 0, 'verdict': verdict(len(stale), 0, False) if health['sources'] else 'no_data'}
     return {'window_days': days, 'from': since, 'to': now.isoformat(), 'generated_at': now.isoformat(),
             'mode': health['mode'], 'worker_online': health['worker_online'], 'kpis': kpis}
+
+
+def mail_precision(reviews):
+    """R4: of the mail candidates reviewed in the window, how many became to-dos (as sent or after an edit).
+    The edit rate and the ignore reasons say why precision moves: wrong fields, or the wrong mail."""
+    confirmed = edited = 0
+    fields, reasons = {}, {}
+    for action, document in reviews:
+        detail = json.loads(document or '{}')
+        if action == 'mail.confirm':
+            confirmed += 1
+        elif action == 'mail.confirm_edited':
+            edited += 1
+            for field in detail.get('fields', []):
+                fields[field] = fields.get(field, 0) + 1
+        else:
+            reason = detail.get('reason') or 'unspecified'
+            reasons[reason] = reasons.get(reason, 0) + 1
+    ignored = sum(reasons.values())
+    reviewed = confirmed + edited + ignored
+    if not reviewed:
+        return not_measured('no mail candidates confirmed or ignored in the window')
+    precision = round((confirmed + edited) / reviewed, 3)
+    return {'value': precision, 'reviewed': reviewed, 'confirmed': confirmed, 'confirmed_edited': edited, 'ignored': ignored,
+            'edit_rate': round(edited / (confirmed + edited), 3) if confirmed + edited else None,
+            'edited_fields': dict(sorted(fields.items())), 'ignore_reasons': dict(sorted(reasons.items())),
+            'target': TARGETS['R4_mail_candidate_precision'], 'verdict': verdict(precision, TARGETS['R4_mail_candidate_precision']),
+            'note': 'precision = (confirmed + confirmed after edit) / reviewed; edit_rate = edited / all confirmed'}
 
 
 def missed_deadlines(core, start, now):
