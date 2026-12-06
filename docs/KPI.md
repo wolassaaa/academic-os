@@ -24,7 +24,7 @@ AcademicOS.exe --cli --config config.json kpi --save   # 另存 data/exports/kpi
 |---|---|
 | R2 Moodle 覆盖率 | 每次 Moodle 同步后的对账（`GET /api/v1/moodle/reconciliation`、MCP `moodle_reconciliation`）：快照里列出的活动中，Academic OS 有多少。这是采集器自检：Moodle 不返回给这个令牌的活动查不到，所以仍要手动抽几门课到 Moodle 网站核对。 |
 | R3 推送延迟 p95 | `health.latency`：采集 → Hermes 确认。要得到“邮件到达 → 推送”，再加上 `collection_p95_seconds`。 |
-| R4 邮件候选精确率 | 窗口内的 确认 ÷（确认 + 忽略）。 |
+| R4 邮件候选精确率 | 窗口内的（确认 + 修改后确认）÷ 全部已审核（确认 + 修改后确认 + 驳回）。另给两个数帮助看原因：`edit_rate` 修改率 = 修改后确认 ÷ 全部确认，`edited_fields` 各字段被改的次数；`ignore_reasons` 驳回原因分布（`not_task` 不是作业、`duplicate` 重复、`handled` 已处理、`other` 其它、`unspecified` 没选）。审计只记改了哪些字段名和原因代码，不记标题、课程或日期的内容。 |
 | R5 排程覆盖率 | 未来 7 天截止的未完成正式事项中，已排时段的比例；没排上的，用排程器空跑一次给出原因（`missing_estimate`、`insufficient_time`、`needs_review`、`fits_but_not_scheduled`）。 |
 | H1 需重新授权 | 窗口内授权失效告警次数（每次故障算一次，不按通知渠道重复计）。 |
 | H4 Hermes 心跳 | 窗口内 stale / stuck 告警次数和当前状态。 |
@@ -52,3 +52,17 @@ AcademicOS.exe --cli --config config.json kpi --save   # 另存 data/exports/kpi
 ## 每周摘要（第 1 周起）
 
 `GET /api/v1/digest/weekly` / MCP `weekly_digest`：未完成的正式事项按 已逾期 / 72 小时内 / 7 天内 分组，带剩余天数和 Moodle 提交状态（已交 / 进行中 / 未开始 / 未知），单独列出“缺交”（已逾期且未提交），并附最近一次 Moodle 对账摘要。Hermes 推送和早报都用它。
+
+## R4 的审核记录
+
+看板“邮件简报 → 邮件详情”里，每条待核对候选都会显示一句“为什么进来”（学校或课程平台来信、标题里的作业/截止字样、抽到的日期、关联的课程）和一句建议动作（建成待办并给出截止、只是通知建议驳回、日期不明确请补日期、先处理冲突）。这些全部由规则从已存的邮件和分类结果推出来，不调用模型，也不写回数据库。
+
+审核动作在审计表里这样记：
+
+| 动作 | 审计 action | 审计内容 |
+|---|---|---|
+| 原样确认 | `mail.confirm` | `version` |
+| 改了标题、课程或截止后确认 | `mail.confirm_edited` | `version`、`fields`（字段名列表） |
+| 驳回 | `mail.ignore` | `version`，选了原因时加 `reason` |
+
+接口：`POST /api/v1/items/{id}/mail-review`，`changes` 可含 `title`、`course`、`source_due_at`、`estimate_minutes`、`priority`；`reason` 只能和 `ignore` 一起用，取值 `not_task`、`duplicate`、`handled`、`other`。把原值原样发回不算修改。

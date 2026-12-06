@@ -7,6 +7,20 @@ import uuid
 from .db import dumps
 
 
+# Why the owner dismissed a candidate; optional, one per ignore.
+IGNORE_REASONS = {'not_task', 'duplicate', 'handled', 'other'}
+
+
+def edited_fields(before, after):
+    """Names of the fields the owner changed while confirming. Unchanged values sent back do not count."""
+    def same(field):
+        old, new = before[field], after.get(field)
+        if field in {'title', 'course'}:
+            return str(old or '').strip() == str(new or '').strip()
+        return old == new
+    return sorted(field for field in before if not same(field))
+
+
 def mail_evidence(item):
     return [e for e in item.get('evidence', []) if e.get('source', '').startswith('gmail:')]
 

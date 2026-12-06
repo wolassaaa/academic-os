@@ -51,6 +51,10 @@
     const section=el('section','mail-candidates');section.append(el('h2','','关联候选与邮件待办'),el('p','muted','逐条核对日期证据；未知截止留空。未确认候选不产生截止提醒。'));
     for(const item of data.linked_items){const card=el('article','mail-candidate');card.dataset.itemId=item.id;const state=root.AcademicMailReviewModel?.reviewState(item)||item.mail_review?.state,formal=state==='formal'||state==='confirmed';
       card.append(el('span','pill',state==='confirmed'?'邮件待办':formal?'正式事项':state==='ignored'?'已忽略':'待核对'),el('h3','',item.title),el('p','','当前截止 · '+(item.source_due_at?date(item.source_due_at)+' · '+zone:'未知，不补造时刻')));
+      const R=root.AcademicMailReviewModel,lines=R?.reasonLines(item),done=R?.outcome(item);
+      if(lines&&state==='pending'){const box=el('div','mail-reason');box.dataset.suggest=lines.action;box.append(el('p','mail-reason-why',lines.why));if(lines.suggest)box.append(el('p','mail-reason-suggest',lines.suggest));card.append(box);}
+      else if(lines)card.append(el('p','mail-reason-why muted',lines.why));
+      if(done)card.append(el('p','mail-outcome',done));
       if(item.review_state==='conflict')card.append(el('p','mail-conflict','截止存在冲突，当前值不代表冲突已解决。'));
       for(const e of item.evidence||[]){const block=el('blockquote','mail-evidence',e.evidence_text||e.text||'没有日期原文');block.append(el('small','',String(e.source||'来源未提供')+' · 来源日期：'+(e.due_at?date(e.due_at)+' · '+zone:'未提供')));card.append(block);}
       card.append(workbench(item));if(formal)card.append(link('在看板查看事项','task.html?'+new URLSearchParams({item:item.id,mail_return:detailHref(data.key)}),'button quiet'));section.append(card);
