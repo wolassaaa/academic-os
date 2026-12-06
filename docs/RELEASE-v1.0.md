@@ -50,8 +50,6 @@ Academic OS 是给学生自己部署的 Windows 学业助手：把 Moodle 作业
 - **Google 未验证应用提示。** 用 External 模式时会出现；Testing 状态下授权 7 天过期。Personal 模式没有这两条，但只能授权创建项目的那一个账号。
 - **数据只存在本机**（SQLite + Windows 凭据管理器），没有云端同步；换电脑要备份迁移并重新授权。
 - **模型分析关闭。** 分类和提取都是确定性规则。
-- **`AcademicOS.exe --diagnose` 在 v1.0 包上会失败。** 诊断仍假设包里带 OAuth 客户端（`src/academic_os/portable_check.py` 第 108 行），自部署包里没有，所以在这一项断言失败，后面的检查不会执行。正常启动不受影响。修法：没有打包客户端时改为断言 `google_client_configured` 为假，并把检查项改名，冻结前需要一个小 PR。
-- **没上传客户端时的提示语不对。** 旧工作台显示“安装包缺少应用登录组件，请使用完整的新版安装包”，对自部署用户来说应该是“请上传你自己的 Google 桌面客户端 JSON”。文本在 `src/academic_os/web/app.js`，冻结前需要一个小 PR。
 - **看板上看不到多个学习块和早报。** 学习块只显示第一块的开始时间；早报只能通过 API、MCP 或 Agent 推送查看。见 [DEMO.md](DEMO.md#已知缺口)。
 - 强制结束进程后，要等 Worker 租约过期（默认 20 分钟）才能再次启动。请用“停止并退出”。
 - Moodle 依赖学校开放官方移动应用服务。

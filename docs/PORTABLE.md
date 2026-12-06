@@ -54,7 +54,7 @@ v1.0 公开发布包**不带** Google OAuth 客户端。每个人用自己的 Go
 
 `--diagnose` 只使用临时数据和本机 HTTP，检查内置 GUI、TLS 证书、Credential Manager 后端、MCP、启动/停止/重启、8 位登录、持久化、只读权限、Markdown、Moodle 独立进程及模型关闭；不读取你的账号凭据，不访问学校服务。
 
-已知问题：用 `-SelfHosted` 构建的包（v1.0 公开发布包）运行 `--diagnose` 会在“包内 OAuth 客户端”这一项断言失败，其余检查不会执行。修复前请以正常启动和 `check` 为准。
+用 `-SelfHosted` 构建的包（v1.0 公开发布包）里没有 OAuth 客户端，`--diagnose` 会改为检查 `self_hosted_no_bundled_client`：确认包里和全新凭据库里都没有任何客户端。
 
 ## 开发者重建
 
