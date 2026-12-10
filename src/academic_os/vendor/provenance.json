@@ -7,9 +7,9 @@
       "original_module": "client.py",
       "original_sha256": "f54c3a28e736ba81e4e164742a7a631a0a651dcdf753c69283b8292a3c66a5a0",
       "retained_module": "moodle_client.py",
-      "retained_sha256": "8496a8a373f24c27ea409c29fdd58621f24de8ce7e83fb3978c97909396be491",
-      "modified_date": "2026-10-13",
-      "modification": "Use existing HTTPX for verified direct read-only school transport after urllib response read timeout; preserve HTTPS verification and function allowlist."
+      "retained_sha256": "4cfed4e58c0fe905d9628c01ce083d1eac6709fcd6b2344c69cbecb6e49b517c",
+      "modified_date": "2026-11-29",
+      "modification": "Use existing HTTPX for verified direct read-only school transport after urllib response read timeout; preserve HTTPS verification and function allowlist. 2026-11-29 (346c1bc): space requests at least 0.15 s apart (configurable, injectable clock)."
     },
     {
       "original_module": "models.py",

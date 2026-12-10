@@ -69,7 +69,7 @@ Moodle 在同一页的“学校网页登录”连接，学校网址可以改（�
 
 ## 接入云端 Agent
 
-如果你在云电脑或云主机上跑个人 Agent（Hermes、OpenClaw 或任何支持 Streamable HTTP 的 MCP 客户端），可以让它通过 tailnet 读取早报、周摘要和邮件流，再用它自己的渠道推送。令牌按权限范围签发，默认只读，随时可以撤销。见 [云电脑 Agent 接入](docs/CLOUD-AGENT.md) 和 [Agent API 与 MCP](docs/MCP.md)。
+如果你在云电脑或云主机上跑个人 Agent（Hermes、OpenClaw 或任何支持 Streamable HTTP 的 MCP 客户端），可以让它通过 tailnet 读取早报、周摘要和邮件流，再用它自己的渠道推送。令牌按权限范围签发，不能确认草稿或发通知，`agent-kit` 生成的接入包默认只读，随时可以撤销。见 [云电脑 Agent 接入](docs/CLOUD-AGENT.md)。
 
 ## 两个北极星指标
 

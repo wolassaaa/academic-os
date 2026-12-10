@@ -32,19 +32,10 @@ jobs:
         run: python scripts/check-publishable.py
       - name: Lint and JavaScript syntax
         run: |
-          python -m ruff check src tests scripts/portable_entry.py scripts/package-handoff.py scripts/check-publishable.py scripts/hermes-config.py
+          python -m ruff check src tests scripts
           node --check src/academic_os/web/app.js
           Get-ChildItem src/academic_os/web/board -Filter '*.js' | ForEach-Object { node --check $_.FullName; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
-          node tests/board_adapter.test.cjs .
-          node tests/board_completion.test.cjs .
-          node tests/board_focus.test.cjs .
-          node tests/board_mail.test.cjs .
-          node tests/board_mail_review.test.cjs .
-          node tests/board_mail_reason.test.cjs .
-          node tests/board_status.test.cjs .
-          node tests/board_history.test.cjs .
-          node tests/board_reopen.test.cjs .
-          node tests/board_now.test.cjs .
+          Get-ChildItem tests -Filter '*.test.cjs' | ForEach-Object { node $_.FullName .; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
       - name: Unit and integration regressions
         env:
           PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'

@@ -186,7 +186,6 @@ def build(stage, active_config):
              for path in sorted(stage.rglob('*')) if path.is_file()]
     manifest = {'created_at': datetime.now(timezone.utc).isoformat(), 'primary': primary, 'history': history,
                 'product_verification': {'tests_passed': 145, 'portable_checks': 15},
-                'pending_ui_plan': 'Source/docs/PENDING-UI-PLAN.md',
                 'personal_credentials_exported': False, 'files': files}
     (stage / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     hashes = [f"{entry['sha256']}  {entry['path']}" for entry in files]
