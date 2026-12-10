@@ -114,6 +114,20 @@ def test_no_hardcoded_windows_paths_in_src():
     assert found <= ALLOWED_ABSOLUTE, f"machine-specific path in src: {found - ALLOWED_ABSOLUTE}"
 
 
+# --- line endings (was: nothing; 16 of 18 agent runs in the ablation rewrote whole files LF -> CRLF) --------
+
+def test_text_files_are_stored_with_lf():
+    import shutil
+    import subprocess
+    git = shutil.which("git")
+    if not git or not (ROOT / ".git").exists():
+        pytest.skip("not a git checkout")
+    assert "* text=auto eol=lf" in (ROOT / ".gitattributes").read_text(encoding="utf-8")
+    out = subprocess.run([git, "-c", "safe.directory=*", "ls-files", "--eol"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    bad = [line.split()[-1] for line in out.splitlines() if line.split()[0] in ("i/crlf", "i/mixed")]
+    assert not bad, f"CRLF stored in the index (run: git add --renormalize .): {bad}"
+
+
 # --- docs that remain must not rot (relative links resolve) -------------------------------------------------
 
 MD_LINK = re.compile(r"\]\((?!https?://|mailto:|#)([^)\s#]+)(?:#[^)]*)?\)")
