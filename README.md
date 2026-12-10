@@ -45,6 +45,8 @@ Academic OS 不提供共享的 Google 登录。你需要在自己的 Google Clou
 2. 在工作台“账号与同步 → Google 账号与日历”展开“高级维护：应用组件与网络”，选择这个 JSON 上传。
 3. 点“登录 Google 账号”，在浏览器里授权。然后点“检查连接 / 选择日历”，选要读的日历。
 
+**只想收邮件、不想建 Google Cloud 项目？** 可以改用 IMAP + 应用专用密码读个人 Gmail（学校邮箱自动转发过去），不需要 OAuth、没有未验证提示、也不会 7 天过期，见 [IMAP 收信](docs/IMAP.md)。这时日历写入仍要 OAuth；不写 Google 日历的话可以完全跳过第 3 步。
+
 Moodle 在同一页的“学校网页登录”连接，学校网址可以改（默认是 HKBU）。详细说明见 [账号连接](docs/CONNECTIONS.md)。
 
 > 程序默认是 **shadow（影子）模式**：真实读取邮件和 Moodle，但写日历、发通知只生成预览，不会真的执行。确认一切正常后，再按 [运维文档](docs/OPERATIONS.md) 切到 live。

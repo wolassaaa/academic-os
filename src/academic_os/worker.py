@@ -16,6 +16,7 @@ from .exports import write_summary
 from .notifications import Notifications
 from .providers import Feishu, Google, ProviderError
 from .security import SecretStore
+from .imap_source import ImapError, collect_imap
 from .sources import collect_gmail, collect_local, collect_moodle
 from .mail_triage import formal
 
@@ -138,7 +139,7 @@ class Worker:
                 db.execute("UPDATE jobs SET status='failed',error=?,due_at=?,lease_until=NULL,lease_token=NULL WHERE id=? AND lease_token=?", (error, time.time() + min(3600, 30 * 2 ** min(job["attempts"], 7)), job["id"], job["lease_token"]))
             self.core.source_health("job:" + job["kind"], False, error)
 
-    def collect(self, providers, accounts=None):
+    def collect(self, providers, accounts=None, imap_accounts=None):
         result = {"local": collect_local(self.core)}
         if getattr(self.core, 'stop_event', None) and self.core.stop_event.is_set():
             raise RuntimeError('source_collection_cancelled')
@@ -158,6 +159,17 @@ class Worker:
             except Exception as exc:
                 # Keep provider codes such as google_reauthorization_required; they drive token alerts.
                 self.core.source_health("gmail:" + account["id"], False, exc.code if isinstance(exc, ProviderError) else type(exc).__name__)
+                result[account["id"]] = {"error": type(exc).__name__}
+        # IMAP accounts are read from current settings at execution time, like the Google providers above.
+        for account in list(self.core.settings.imap_accounts) if imap_accounts is None else imap_accounts:
+            if getattr(self.core, 'stop_event', None) and self.core.stop_event.is_set():
+                raise RuntimeError('source_collection_cancelled')
+            try:
+                # The app password is read at connect time, so imap-password needs no restart.
+                result[account["id"]] = collect_imap(self.core, account, SecretStore())
+            except Exception as exc:
+                # imap_reauthorization_required drives the same re-authorization alert as Google.
+                self.core.source_health("gmail:" + account["id"], False, exc.code if isinstance(exc, ImapError) else type(exc).__name__)
                 result[account["id"]] = {"error": type(exc).__name__}
         return result
 
