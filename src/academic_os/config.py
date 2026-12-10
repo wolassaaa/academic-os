@@ -47,7 +47,7 @@ class Settings:
         if self.host != "127.0.0.1":
             raise ValueError("Management and dashboard must bind to 127.0.0.1; use the HTTPS gateway")
         if self.model.get("enabled"):
-            raise ValueError("Model analysis is disabled in this release; see docs/MODEL-CONTRACT.md")
+            raise ValueError("Model analysis is disabled in this release (model_gateway.DisabledModelGateway; schemas/model-*.schema.json)")
         if self.sync_interval_seconds < 30 or self.lease_seconds < 30:
             raise ValueError("intervals must be at least 30 seconds")
         if not (1024 <= self.port <= 65535 and 1024 <= self.dashboard_port <= 65535) or self.port == self.dashboard_port:

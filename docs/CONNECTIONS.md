@@ -28,7 +28,7 @@ Moodle token 保存在 Windows 凭据库，采集通过独立只读进程读取�
 
 保存连接或日历范围后自动排队采集和同步，无需重启。进行中的只读请求可能先完成，断开后不再发起该账号的新一轮同步。后台默认仍为影子模式：真实读取，外部日历写入只预览。转入 live 仍按现有切换流程停用旧写入任务并备份，避免两套程序同时写入。此页面不自动停用旧任务或开启通知。
 
-远程端维持只读，账号管理只在主机本地后台提供；Agent 凭证没有账号管理权限。
+远程端默认只读（`remote_access` 为 `full` 时允许日常操作），账号管理只在主机本地后台提供；Agent 凭证没有账号管理权限。
 
 参考：[Google 桌面 OAuth](https://developers.google.com/identity/protocols/oauth2/native-app)、[Google 日历列表](https://developers.google.com/workspace/calendar/api/v3/reference/calendarList/list)、[Moodle 官方移动登录实现](https://github.com/moodle/moodle/blob/MOODLE_405_STABLE/admin/tool/mobile/launch.php)。协议独立实现，没有复制 Moodle GPL 源代码。
 # 学校登录网络修复（2026-10-12）
