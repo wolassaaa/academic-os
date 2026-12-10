@@ -13,9 +13,12 @@ Academic OS 是给学生自己部署的 Windows 学业助手：把 Moodle 作业
 - **Moodle 对账。** 每次 Moodle 同步后对比 Moodle 列出的活动和本地事项，算出覆盖率（R2），列出差异。
 - **KPI 周报。** `kpi` 命令、`GET /api/v1/kpi` 和 MCP `kpi_report` 从本机数据算出能算的 KPI，算不了的标 `not_measured` 并写原因，不当成 0。R1、R6、H2、H3 从这一版开始有历史记录。
 - **云电脑 Agent 接入包。** `agent-kit` 为 Hermes、OpenClaw 或任何 Streamable HTTP MCP 客户端生成配置，通过 tailnet 连到你电脑上的网关，令牌默认只读、可随时撤销。见 [CLOUD-AGENT.md](CLOUD-AGENT.md)。
-- **演示数据。** `scripts/demo-data.py` 生成全虚构的演示实例，供录屏和试用。见 [DEMO.md](DEMO.md)。
-
-待填（取决于其他分支是否在冻结前合并）：手机/iPad“现在”页（[NOW-PAGE.md](NOW-PAGE.md)）、学期回放（R1 回放测量）、邮件候选分流改进、云 Agent 预检。
+- **演示数据。** `AcademicOS.exe --cli demo --output demo` 生成全虚构的演示实例，供录屏和试用，不需要 Python。见 [DEMO.md](DEMO.md)。
+- **“现在”页。** 手机、iPad、电脑一屏看今天的学习块、72 小时内截止、缺交和待核对邮件，可添加到主屏幕。见 [NOW-PAGE.md](NOW-PAGE.md)。
+- **看得见每个学习块。** 任务详情列出全部学习块（已过、下一块、之后），卡片写“已安排 N 块 · 下一块 …”。
+- **学期回放。** `replay` 命令用本学期已有数据只读回放，补测 R1 漏截止、R2 覆盖率、R4 邮件精确率、R5 排程覆盖率。见 [REPLAY.md](REPLAY.md)。
+- **邮件候选给出理由。** 每条候选写明为什么进来、建议怎么处理；确认、修改、驳回都记下来，算 R4。
+- **云 Agent 预检与推送。** 通用预检脚本只在有新内容时叫醒 Agent，定时早报经 IM 推送。见 [CLOUD-AGENT.md](CLOUD-AGENT.md)。
 
 ## 下载与校验
 
@@ -50,7 +53,6 @@ Academic OS 是给学生自己部署的 Windows 学业助手：把 Moodle 作业
 - **Google 未验证应用提示。** 用 External 模式时会出现；Testing 状态下授权 7 天过期。Personal 模式没有这两条，但只能授权创建项目的那一个账号。
 - **数据只存在本机**（SQLite + Windows 凭据管理器），没有云端同步；换电脑要备份迁移并重新授权。
 - **模型分析关闭。** 分类和提取都是确定性规则。
-- **看板上看不到多个学习块和早报。** 学习块只显示第一块的开始时间；早报只能通过 API、MCP 或 Agent 推送查看。见 [DEMO.md](DEMO.md#已知缺口)。
 - 强制结束进程后，要等 Worker 租约过期（默认 20 分钟）才能再次启动。请用“停止并退出”。
 - Moodle 依赖学校开放官方移动应用服务。
 

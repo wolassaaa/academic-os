@@ -87,6 +87,10 @@ def parser():
     kit.add_argument('--consumer', help='mail_feed consumer name (default: the agent name)')
     kit.add_argument('--write', action='store_true', help='Also allow planning drafts and sync (scopes read draft sync); default read only')
     kit.add_argument('--output', type=Path, help='Write the kit into this new directory instead of printing it')
+    demo = commands.add_parser('demo', help='Build a new fictional demo instance for recordings and tryouts; never touches real data')
+    demo.add_argument('--output', type=Path, required=True, help='New directory for config.json and data/ (must not exist)')
+    demo.add_argument('--port', type=int, default=8775, help='Workbench port; the read-only board uses port+1')
+    demo.add_argument('--password', help='Demo login password (default: random, printed once)')
     package = commands.add_parser('package')
     package.add_argument('output', type=Path)
     package.add_argument('--source', type=Path, default=Path(__file__).resolve().parents[2])
@@ -181,6 +185,11 @@ def main(argv=None):
             if args.output:
                 kit = {**kit, 'written': write_kit(kit, args.output), 'files': sorted(kit['files'])}
             print(json.dumps(kit, ensure_ascii=False, indent=2))
+            return 0
+        if args.command == 'demo':
+            # Needs no configuration: it creates a brand-new, fictional instance in a new directory.
+            from .demo import create
+            print(json.dumps(create(args.output, args.port, args.password), ensure_ascii=False, indent=2))
             return 0
         if args.command == 'secret':
             value = getpass.getpass('Secret value (never logged): ')

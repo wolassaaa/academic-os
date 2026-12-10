@@ -49,6 +49,7 @@ jobs:
           python tests/board_completion_browser.py --screenshots "${{ runner.temp }}/completion-screenshots"
           python tests/board_history_browser.py --screenshots "${{ runner.temp }}/history-screenshots"
           python tests/board_status_browser.py --screenshots "${{ runner.temp }}/status-screenshots"
+          python tests/board_blocks_browser.py --screenshots "${{ runner.temp }}/blocks-screenshots"
           python tests/board_mail_review_browser.py --screenshots "${{ runner.temp }}/mail-review-screenshots"
           python tests/board_focus_browser.py --screenshots "${{ runner.temp }}/focus-screenshots"
           python tests/board_mail_browser.py --screenshots "${{ runner.temp }}/mail-board-screenshots"
