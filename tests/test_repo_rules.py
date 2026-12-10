@@ -1,0 +1,128 @@
+"""Repository rules that used to live only as prose in docs/. Each test replaces a sentence an agent had to read."""
+import hashlib
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+from academic_os import cli
+from academic_os.config import Settings
+
+ROOT = Path(__file__).resolve().parents[1]
+WEB = ROOT / "src/academic_os/web"
+CI = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+
+
+# --- runtime invariants (were: README, DEVELOPER, spec, MODEL-CONTRACT, DEPLOYMENT) -------------------------
+
+def test_safe_defaults(tmp_path):
+    s = Settings(data_dir=tmp_path)
+    assert (s.mode, s.host, s.remote_access, s.agent_gateway_port, s.model["enabled"]) == ("shadow", "127.0.0.1", "dashboard", 0, False)
+
+
+@pytest.mark.parametrize("override", [{"host": "0.0.0.0"}, {"model": {"enabled": True}}, {"mode": "production"},
+                                      {"remote_access": "admin"}, {"port": 8765, "dashboard_port": 8765}])
+def test_unsafe_settings_are_rejected(tmp_path, override):
+    with pytest.raises(ValueError):
+        Settings(data_dir=tmp_path, **override)
+
+
+def test_agent_tokens_never_get_confirm_or_notify_by_default():
+    parser = cli.parser()
+    assert set(parser.parse_args(["token"]).scopes) == {"read", "draft", "sync"}
+    kit = parser.parse_args(["agent-kit", "--agent", "generic", "--url", "https://h.example.ts.net/mcp"])
+    assert kit.write is False  # agent-kit is read-only unless --write
+
+
+@pytest.mark.parametrize("override", [{"feishu": {"app_secret": "x"}}, {"moodle": {"token": "x"}}, {"model": {"api_key": "x"}},
+                                      {"google_accounts": [{"id": "a", "secret_ref": "r", "refresh_token": "x"}]}])
+def test_plaintext_credentials_in_config_are_rejected(tmp_path, override):
+    with pytest.raises(ValueError, match="Credential Manager"):
+        Settings(data_dir=tmp_path, **override)
+
+
+def test_mcp_proxies_never_follow_redirects_or_env_proxies():
+    from academic_os import mcp
+    for client in (mcp.APIProxy("http://127.0.0.1:8765", "t").client,):
+        assert client.follow_redirects is False and client.trust_env is False
+
+
+TLS_WEAKENERS = re.compile(r"verify\s*=\s*False|--ignore-certificate-errors|reload\s*=\s*True|CERT_NONE")
+
+
+def test_no_tls_or_dev_server_weakening_in_src():
+    hits = [f"{p.relative_to(ROOT)}:{n}" for p in (ROOT / "src/academic_os").rglob("*.py")
+            for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1) if TLS_WEAKENERS.search(line)]
+    assert not hits, hits
+
+
+# --- web assets (were: "no build step, no CDN" in DEVELOPER/spec; dead links found by the audit) -----------
+
+LOCAL_REF = re.compile(r'(?:href|src)="([^"#?]+)"')
+
+
+def _html_files():
+    return sorted(WEB.glob("*.html")) + sorted((WEB / "board").glob("*.html"))
+
+
+@pytest.mark.parametrize("page", _html_files(), ids=lambda p: p.relative_to(WEB).as_posix())
+def test_pages_load_only_existing_local_assets(page):
+    text = page.read_text(encoding="utf-8")
+    missing, remote = [], []
+    for ref in LOCAL_REF.findall(text):
+        if ref.startswith(("http://", "https://", "//")):
+            remote.append(ref)
+        elif not ref.startswith(("/", "mailto:", "data:", "javascript:")) and not (page.parent / ref).exists():
+            missing.append(ref)
+    assert not remote, f"external asset (no CDN allowed): {remote}"
+    assert not missing, f"missing local asset: {missing}"
+
+
+# --- CI coverage (were: test lists in DEVELOPER/ACCEPTANCE that drifted) ------------------------------------
+
+@pytest.mark.parametrize("script", sorted(p.name for p in (ROOT / "tests").iterdir()
+                                          if p.name.endswith(".test.cjs") or (re.search(r"browser.*\.py$", p.name) and not p.name.startswith("test_"))))
+def test_every_node_and_browser_check_runs_in_ci(script):
+    assert script in CI or ("*.test.cjs" in CI and script.endswith(".test.cjs")), f"{script} is not run by CI"
+
+
+def test_ci_lints_every_python_script():
+    assert re.search(r"ruff check src tests scripts\s*$", CI, re.M), "CI must lint all of scripts/, not a hand-picked list"
+
+
+# --- provenance (was: REUSE.md / LEGACY-AUDIT.md hash claims, already stale once) -----------------------------
+
+def test_vendor_provenance_hashes_match_files():
+    vendor = ROOT / "src/academic_os/vendor"
+    for entry in json.loads((vendor / "provenance.json").read_text(encoding="utf-8"))["files"]:
+        data = (vendor / entry["retained_module"]).read_bytes().replace(b"\r\n", b"\n")  # CI checks out with autocrlf
+        actual = hashlib.sha256(data).hexdigest()
+        assert actual == entry["retained_sha256"], f"update provenance.json for {entry['retained_module']} and say why"
+
+
+# --- no machine-specific paths in shipped code (was: LEGACY-AUDIT "runtime needs no original path") ---------
+
+ALLOWED_ABSOLUTE = {("connections.py", r"D:\AgentNode\Core\Hermes")}  # opt-in legacy credential import, user-confirmed
+
+
+def test_no_hardcoded_windows_paths_in_src():
+    found = set()
+    for path in (ROOT / "src/academic_os").rglob("*.py"):
+        for match in re.findall(r"""['"]([A-Za-z]:\\\\?[^'"]+)['"]""", path.read_text(encoding="utf-8")):
+            found.add((path.name, match.replace("\\\\", "\\")))
+    assert found <= ALLOWED_ABSOLUTE, f"machine-specific path in src: {found - ALLOWED_ABSOLUTE}"
+
+
+# --- docs that remain must not rot (relative links resolve) -------------------------------------------------
+
+MD_LINK = re.compile(r"\]\((?!https?://|mailto:|#)([^)\s#]+)(?:#[^)]*)?\)")
+
+
+@pytest.mark.parametrize("doc", sorted([ROOT / "README.md", ROOT / "AGENTS.md", *(ROOT / "docs").rglob("*.md")]),
+                         ids=lambda p: p.relative_to(ROOT).as_posix())
+def test_markdown_links_resolve(doc):
+    if not doc.exists():
+        pytest.skip("absent")
+    broken = [t for t in MD_LINK.findall(doc.read_text(encoding="utf-8")) if not (doc.parent / t).exists()]
+    assert not broken, f"broken links: {broken}"

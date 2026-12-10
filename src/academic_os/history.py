@@ -46,6 +46,7 @@ def record_usage(core, channel, now=None):
     try:
         with core.db.transaction() as db:
             db.execute("INSERT OR IGNORE INTO usage_days(day,channel) VALUES(?,?)", (day, channel))
+            db.execute("DELETE FROM usage_days WHERE day<?", (local_day(core, _now(now) - timedelta(days=KEEP_DAYS)),))
         _seen_usage.add(key)
     except Exception:  # noqa: BLE001 - history must never fail a request
         log.warning('usage history write failed', exc_info=True)

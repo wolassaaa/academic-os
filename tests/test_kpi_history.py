@@ -120,3 +120,13 @@ def test_no_missed_deadlines_passes(tmp_path):
     core.create_item({'title': 'Ahead', 'due_at': (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()})
     r1 = weekly_report(core)['kpis']['R1_missed_deadlines']
     assert r1['value'] == 0 and r1['verdict'] == 'pass'
+
+
+def test_usage_days_are_pruned_like_the_other_history_tables(tmp_path):
+    core = hub(tmp_path)
+    now = datetime.now(timezone.utc)
+    with core.db.transaction() as db:
+        db.execute("INSERT INTO usage_days(day,channel) VALUES(?,?)", ((now - timedelta(days=history.KEEP_DAYS + 5)).date().isoformat(), "board"))
+    history.record_usage(core, "board", now=now)
+    days = [r["day"] for r in rows(core, "SELECT day FROM usage_days")]
+    assert days == [history.local_day(core, now)]
