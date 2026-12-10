@@ -1,0 +1,20 @@
+name: 使用问题 / Question
+description: 不知道怎么装、怎么连账号、某个功能怎么用 / How do I…
+labels: [question]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **请不要贴真实邮件正文、课程内容、账号、令牌、密码、OAuth 客户端 JSON 或 `config.json` / `data` 里的文件。** 截图请用演示数据（`AcademicOS.exe --cli demo --output demo`），或先打码。
+        Please do not paste real mail, course content, account names, tokens, passwords, OAuth client JSON, or files from `config.json` / `data`. Use demo data for screenshots.
+        先看 README 的“下载 → 首次连接”和 docs/ 下对应文档（IMAP、GOOGLE-AUTH-RELEASE、NOW-PAGE、DEMO）。
+  - type: textarea
+    id: question
+    attributes:
+      label: 你想做什么，卡在哪一步 / What are you trying to do, and where are you stuck?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本 / Version

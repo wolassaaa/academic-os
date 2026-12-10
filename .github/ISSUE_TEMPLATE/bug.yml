@@ -1,0 +1,42 @@
+name: Bug 报告 / Bug report
+description: 程序出错、结果不对、页面坏了 / Something is broken or wrong
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **请不要贴真实邮件正文、课程内容、账号、令牌、密码、OAuth 客户端 JSON 或 `config.json` / `data` 里的文件。** 截图请用演示数据（`AcademicOS.exe --cli demo --output demo`），或先打码。
+        Please do not paste real mail, course content, account names, tokens, passwords, OAuth client JSON, or files from `config.json` / `data`. Use demo data for screenshots.
+  - type: input
+    id: version
+    attributes:
+      label: 版本 / Version
+      description: 便携包文件名或 Release 名称，例如 AcademicOS-v1.0.0-win-x64.zip；源码请写 commit
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: 哪一块 / Area
+      options: [安装与首次启动, Moodle, Gmail（OAuth）, Gmail（IMAP）, Google 日历, 排程与学习块, 早报与“现在”页, 邮件候选, Agent / MCP, 其他]
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 怎么复现 / Steps to reproduce
+      placeholder: "1. …\n2. …\n3. …"
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望和实际 / Expected vs actual
+    validations:
+      required: true
+  - type: textarea
+    id: diagnose
+    attributes:
+      label: 诊断输出 / Diagnostics
+      description: 便携版可运行 `AcademicOS.exe --diagnose`，把最后一行 JSON 贴在这里（不含任何账号信息）
+      render: json
