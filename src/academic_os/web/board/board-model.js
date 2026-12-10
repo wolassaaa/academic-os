@@ -87,7 +87,15 @@
     const observations=(item.evidence||[]).filter(e=>Object.hasOwn(e,'submission_status')).map(e=>String(e.source||'来源未提供')+(e.source_id?' / '+String(e.source_id):'')+'：'+(Object.hasOwn(sourceLabels,e.submission_status)?sourceLabels[e.submission_status]:'未能确认'));
     return {personal:value,observations};
   }
-  const api={partition,filter,due,courseKey,courseName,validDate,validDay,rangeDates,timeProgress,deadlineState,statusFacts,formal,history,submissionFollowup,closedLabel};
+  function studyBlocks(item,now){
+    const raw=Array.isArray(item?.study_blocks)&&item.study_blocks.length?item.study_blocks:item?.scheduled_start?[{start:item.scheduled_start,end:item.scheduled_end}]:[];
+    const at=new Date(now).getTime();let next=null;
+    const blocks=raw.map(b=>({start:b?.start,end:b?.end,s:validDate(b?.start),e:validDate(b?.end)})).filter(b=>b.s).sort((a,b)=>a.s-b.s).map(b=>{
+      const finished=(b.e||b.s).getTime()<=at,state=finished?'done':next?'later':'next',block={start:b.start,end:b.end,minutes:b.e?Math.max(0,Math.round((b.e-b.s)/60000)):null,state};
+      if(state==='next')next=block;return block;});
+    return {blocks,total:blocks.length,remaining:blocks.filter(b=>b.state!=='done').length,next};
+  }
+  const api={partition,filter,due,courseKey,courseName,validDate,validDay,rangeDates,timeProgress,deadlineState,statusFacts,formal,history,submissionFollowup,closedLabel,studyBlocks};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   else root.AcademicBoardModel=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

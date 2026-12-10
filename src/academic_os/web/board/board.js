@@ -66,6 +66,9 @@ globalThis.AcademicBoardStart=async function(provided){
   }
   function courseColor(item){return !item.course&&!item.classification?.course?'sand':['sage','blue','lilac'][Array.from(M.courseKey(item)).reduce((n,c)=>n+c.charCodeAt(0),0)%3];}
   function dot(item){return el('span','dot '+courseColor(item));}
+  function arrangedText(item){const plan=M.studyBlocks(item,now);if(plan.total>1)return plan.next?'已安排 '+plan.total+' 块 · 下一块 '+date(plan.next.start):'已安排 '+plan.total+' 块 · 都已过去';return item.scheduled_start?'已安排 · '+date(item.scheduled_start):'尚未安排学习时间';}
+  function planText(item){const plan=M.studyBlocks(item,now);if(plan.total>1)return plan.total+' 个学习块 · 还剩 '+plan.remaining+' 块';return item.scheduled_start?date(item.scheduled_start):'尚未安排';}
+  function blockList(item){const plan=M.studyBlocks(item,now);if(plan.total<2)return null;const list=el('ol','study-blocks');for(const b of plan.blocks)list.append(el('li',b.state,el('span','block-time',date(b.start)),el('span','block-length',b.minutes!=null?b.minutes+' 分钟':'时长待核对'),el('span','block-state',{done:'已过',next:'下一块',later:''}[b.state])));return el('section','detail-section',el('h2','','学习块 · '+plan.total),list);}
   function date(value,withYear=false){const d=M.validDate(value);return d?new Intl.DateTimeFormat('zh-CN',{timeZone:timezone,month:'numeric',day:'numeric',weekday:'short',hour:'2-digit',minute:'2-digit',...(withYear?{year:'numeric'}:{})}).format(d):value?'日期待核对':'待公布';}
   function ring(item){const info=M.due(item.source_due_at,now),node=el('div','ring '+info.state);node.role='img';node.setAttribute('aria-label',info.label+'，按未来七天截止距离显示');
     const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 72 72');svg.setAttribute('aria-hidden','true');
@@ -76,7 +79,7 @@ globalThis.AcademicBoardStart=async function(provided){
     const titleLink=link(item.title,'task.html','task-title-link',item);
     const meta=el('div','card-meta',dot(item),el('span','meta-name',M.courseName(item)),el('span','kind-chip',item.kind==='assignment'?'作业':'任务'),focusLabel(item));
     const main=el('div','card-main',el('div','',el('h3','card-title',titleLink),el('div','due-caption','截止时间'),el('div','due-date',date(item.source_due_at))),ring(item));
-    const arranged=el('div','arranged',ico('clock'),item.scheduled_start?'已安排 · '+date(item.scheduled_start):'尚未安排学习时间');
+    const arranged=el('div','arranged',ico('clock'),arrangedText(item));
     const sub=link(item.subtasks?.length?'查看 '+item.subtasks.length+' 个小任务':'查看任务详情','task.html','card-subtasks',item,'down');
     const status=el('span','due-state '+due.state,due.label);
     main.querySelector('.due-date').after(trust(item));article.append(meta,main,arranged,sub,el('div','card-actions',unavailable(item.scheduled_start?'已安排':'安排时间','button primary','week'),completionButton(item),focusButton(item)),status);return article;
@@ -90,7 +93,7 @@ globalThis.AcademicBoardStart=async function(provided){
     const title=el('div','',link(item.title,'task.html','task-name',item),el('div','task-course',dot(item),M.courseName(item)),trust(item));
     const due=el('div','row-due '+info.state,info.state==='unknown'?info.label:date(item.source_due_at));
     if(info.state!=='unknown'){const fill=el('i');fill.style.width=(info.fill*100)+'%';due.append(el('div','time-track',fill),el('small','remaining-label',info.label));}
-    row.append(circle,title,due,el('div','row-state',item.scheduled_start?'已安排':'未安排'),el('div','row-controls',focusButton(item),link('','task.html','row-arrow',item,'arrow')));return row;
+    row.append(circle,title,due,el('div','row-state',item.scheduled_start?(M.studyBlocks(item,now).total>1?'已安排 '+M.studyBlocks(item,now).total+' 块':'已安排'):'未安排'),el('div','row-controls',focusButton(item),link('','task.html','row-arrow',item,'arrow')));return row;
   }
   const resultsStatus=el('span','filter-results');resultsStatus.role='status';resultsStatus.setAttribute('aria-live','polite');
   const search=el('input');search.type='search';search.placeholder='搜索任务或课程';search.setAttribute('aria-label','搜索任务或课程');search.value=state.q;
@@ -229,7 +232,7 @@ globalThis.AcademicBoardStart=async function(provided){
     else if(item.preview_trashed){panel.replaceChildren(link('返回本周','index.html','button'),el('div','detail-section',el('span','pill amber','已在回收站 · 预览'),el('h1','',item.title),el('p','muted small','截止、邮件关联和安排保留。')),button('恢复这条任务','button primary',()=>interactions?.restore(item.id)));}
     else{
       const close=link(state.history?'返回历史':'返回本周',state.history?'tasks.html':'index.html','button quiet',null,'close'),facts=el('dl','detail-facts');
-      for(const [label,value] of [['截止时间',date(item.source_due_at,true)],['截止状态',M.deadlineState(item).label],['剩余时间',M.due(item.source_due_at,now).label],['任务状态',({completed:'已完成',submitted:'已提交',cancelled:'已取消',in_progress:'进行中'}[item.status]||'待完成')],['学习安排',item.scheduled_start?date(item.scheduled_start):'尚未安排'],['来源',snapshot.remote?'远程脱敏数据':([...new Set((item.evidence||[]).map(e=>String(e.source||'').split(':')[0]))].join(' / ')||'未提供')]])facts.append(el('dt','',label),el('dd','',value));
+      for(const [label,value] of [['截止时间',date(item.source_due_at,true)],['截止状态',M.deadlineState(item).label],['剩余时间',M.due(item.source_due_at,now).label],['任务状态',({completed:'已完成',submitted:'已提交',cancelled:'已取消',in_progress:'进行中'}[item.status]||'待完成')],['学习安排',planText(item)],['来源',snapshot.remote?'远程脱敏数据':([...new Set((item.evidence||[]).map(e=>String(e.source||'').split(':')[0]))].join(' / ')||'未提供')]])facts.append(el('dt','',label),el('dd',label==='学习安排'?'study-plan-fact':'',value));
       if(!snapshot.remote){const states=M.statusFacts(item);facts.append(el('dt','','个人状态'),el('dd','personal-status-fact',states.personal),el('dt','','来源提交记录'));const observations=el('dd','source-submission-fact');if(states.observations.length)for(const text of states.observations)observations.append(el('div','',text));else observations.textContent='未提供，不代表已提交';facts.append(observations);}
       const subs=el('section','detail-section',el('h2','','小任务 · '+(item.subtasks?.length||0)));
       if(item.subtasks?.length)for(const sub of item.subtasks){const check=el('span','check-circle',...(sub.completed?[ico('check')]:[]));subs.append(el('div','subtask '+(sub.completed?'done':''),check,el(sub.completed?'s':'span','',sub.title)));}
@@ -237,7 +240,7 @@ globalThis.AcademicBoardStart=async function(provided){
       const done=(item.subtasks||[]).filter(s=>s.completed).length,total=item.subtasks?.length||0;
       const subProgress=total?progressBar('小任务完成',Math.round(done/total*100),done+' / '+total+' 个已完成','subtask-progress'):null;
       if(subProgress){const bar=subProgress.querySelector('[role="progressbar"]');bar.setAttribute('aria-label','小任务完成进度');bar.setAttribute('aria-valuetext',done+' / '+total+' 个小任务已完成');}
-      panel.replaceChildren(el('div','detail-head',el('span','pill',M.courseName(item)),close),el('div','detail-hero '+courseColor(item),el('div','eyebrow',M.courseName(item)),el('h1','',item.title),ring(item)),facts,followup(item),...(subProgress?[subProgress]:[]),subs,evidence(item),el('section','detail-section',el('h2','','关联信息'),link('查看信息来源','sources.html','detail-link',item,'arrow'),workbench(item)),el('div','detail-actions',unavailable('查看安排','button primary','week'),completionButton(item,closed.has(item.status)?'已关闭':'标记完成'),...(closed.has(item.status)?[reopenButton(item)]:[]),focusButton(item),...(snapshot.focusPrefs?.choices[item.id]?[focusButton(item,true)]:[])));
+      panel.replaceChildren(el('div','detail-head',el('span','pill',M.courseName(item)),close),el('div','detail-hero '+courseColor(item),el('div','eyebrow',M.courseName(item)),el('h1','',item.title),ring(item)),facts,...[followup(item),blockList(item),subProgress].filter(Boolean),subs,evidence(item),el('section','detail-section',el('h2','','关联信息'),link('查看信息来源','sources.html','detail-link',item,'arrow'),workbench(item)),el('div','detail-actions',unavailable('查看安排','button primary','week'),completionButton(item,closed.has(item.status)?'已关闭':'标记完成'),...(closed.has(item.status)?[reopenButton(item)]:[]),focusButton(item),...(snapshot.focusPrefs?.choices[item.id]?[focusButton(item,true)]:[])));
       globalThis.AcademicMotion?.progress(panel);globalThis.AcademicMotion?.panel(panel);
       close.focus();
     }

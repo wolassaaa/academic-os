@@ -1,19 +1,29 @@
 # 演示数据
 
-录屏、截图和宣传视频只能用演示数据，不能出现真实邮件、课程或账号。`scripts/demo-data.py` 生成一个独立的演示实例：新的配置文件和新的数据库，课程、邮件、人名和地址全是虚构的。脚本不读 Gmail、Moodle、日历，也不读凭据管理器里的值。
+录屏、截图和宣传视频只能用演示数据，不能出现真实邮件、课程或账号。`demo` 命令（便携版和源码都有）生成一个独立的演示实例：新的配置文件和新的数据库，课程、邮件、人名和地址全是虚构的。脚本不读 Gmail、Moodle、日历，也不读凭据管理器里的值。
 
 ## 生成和启动
 
+便携版（只下载了 ZIP，不需要 Python）：
+
+```powershell
+.\AcademicOS.exe --cli demo --output demo --password demo-password-1
+.\AcademicOS.exe --cli --config demo\config.json run
+```
+
+源码：
+
 ```powershell
 ./scripts/setup.ps1
-.venv/Scripts/python.exe scripts/demo-data.py --output demo
+.venv/Scripts/python.exe -m academic_os.cli demo --output demo
 .venv/Scripts/python.exe -m academic_os.cli --config demo/config.json run
 ```
+
+`scripts/demo-data.py --output demo` 仍然可用，做的是同一件事。
 
 - 输出目录必须是**还不存在**的目录，脚本不会复用或覆盖已有数据。
 - 默认端口 8775/8776，可以和真实实例（8765/8766）同时运行。用 `--port` 改。
 - 登录名 `demo`，密码随机生成并只打印一次；录屏时可以用 `--password` 指定一个。
-- 生成的 `demo` 目录也能交给便携版运行：`AcademicOS.exe --cli --config demo/config.json run`。生成这一步本身需要源码和 Python。
 - 学习块和截止时间相对于生成时刻计算。隔天录屏请重新生成，早报里的“今天的学习块”才对得上。
 
 ## 里面有什么
@@ -33,18 +43,15 @@
 
 | 步骤 | 入口 | 结果 |
 |---|---|---|
-| 早报 | `GET /api/v1/brief/morning`、MCP `morning_brief` | ✅ 列出今天的学习块、72 小时内截止、待核对邮件 2 封。**看板上没有早报页面**，见下方缺口 1 |
+| 早报 | `GET /api/v1/brief/morning`、MCP `morning_brief` | ✅ 列出今天的学习块、72 小时内截止、待核对邮件 2 封。界面上用“现在”页（`/board/now.html`）展示 |
 | 作业 | 看板“本周”“全部待办”、任务详情 | ✅ 6 个正式事项，按课程着色，显示截止和“已安排” |
-| 排好的学习块 | 任务详情“学习安排”、全部待办“已安排” | ⚠ 只显示**第一个**学习块的开始时间，见缺口 2 |
+| 排好的学习块 | 任务详情“学习块”、卡片和全部待办“已安排 N 块” | ✅（12/11 起）任务详情列出全部学习块，已过的变淡，下一块加框；卡片写“已安排 N 块 · 下一块 …” |
 | 邮件候选确认 | 邮件简报 → 邮件详情 →“确认为待办” | ✅ 确认后正式事项从 6 个变为 7 个，候选原文和截止证据都在 |
 
 截图在 `docs/images/`：`board-home.png`（本周）、`board-schedule.png`（全部待办与排程状态）、`board-mail-candidate.png`（邮件候选核对）、`board-mobile.png`（手机宽度）。都只含上面的虚构数据。
 
 ## 已知缺口
 
-1. **早报没有界面。** 早报只能通过 API、MCP 或 Agent 推送看到。录视频时可以用 Agent 推送的消息，或等“现在”页（`docs/NOW-PAGE.md`，另一个分支在做）上线后用它展示。
-2. **多个学习块在看板上看不到。** 排程器 v2 把作业拆成多个学习块存在 `study_blocks` 里，但看板和任务详情只显示 `scheduled_start`（第一块）。要在视频里展示“排好的复习块”，目前只能看早报文字，或在 live 模式下看 Google 日历里的事件。
-3. **任务详情页有一行 `null`。** 演示事项的详情页里，事实列表（截止、学习安排、来源提交记录）和“小任务”之间会多出一行文字 `null`，原因还没查。录屏前需要修，或避开这一页。
-4. **便携包里没有演示生成命令。** `scripts/demo-data.py` 需要源码和 Python；陌生人只下载 ZIP 时没法一键生成。如果要放进便携版，需要在 `src` 里加一个 CLI 子命令。
-5. **演示实例共享本机凭据管理器。** 凭据库按 Windows 用户区分，不按数据目录区分。如果这台电脑上已经上传过 Google 客户端，演示实例的“登录 Google 账号”按钮会直接可用。录屏时不要点它。
-6. **看板首页引用了不存在的 `interactions.css`**，浏览器控制台有一条 404，页面显示不受影响。
+12/11 更新：原来的 1（早报没有界面）由“现在”页解决；2（看板只显示第一个学习块）、3（任务详情多出一行 `null`）、4（便携包不能生成演示数据）已修复；6（`interactions.css` 404）已不再出现。还剩：
+
+1. **演示实例共享本机凭据管理器。** 凭据库按 Windows 用户区分，不按数据目录区分。如果这台电脑上已经上传过 Google 客户端，演示实例的“登录 Google 账号”按钮会直接可用。录屏时不要点它。
