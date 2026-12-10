@@ -46,13 +46,16 @@ def test_sync_history_outside_the_window_is_ignored_and_pruned(tmp_path):
     assert weekly_report(core, now=NOW)['kpis']['H3_sync_success_rate']['value'] == 1.0
 
 
-def test_worker_heartbeat_records_uptime_minutes(tmp_path):
+def test_worker_heartbeat_records_uptime_minutes(tmp_path, monkeypatch):
+    # Freeze the uptime clock: two real heartbeats can straddle a minute boundary and record two rows (flaky on CI).
+    fixed = datetime.now(timezone.utc).replace(second=30, microsecond=0)
+    monkeypatch.setattr(history, '_now', lambda now=None: now or fixed)
     core = hub(tmp_path)
     worker = Worker(core)
     assert worker.acquire()
     assert worker.heartbeat() and worker.heartbeat()
     assert len(rows(core, 'SELECT * FROM uptime_minutes')) == 1  # same minute, one row
-    assert weekly_report(core)['kpis']['H2_availability']['value'] == 1.0
+    assert weekly_report(core, now=fixed)['kpis']['H2_availability']['value'] == 1.0
 
 
 def test_availability_counts_gaps_from_the_first_heartbeat(tmp_path):
