@@ -6,6 +6,8 @@
 云电脑上的 Agent ──HTTPS(tailnet)──> 你电脑上的 tailscale serve :8443 ──> 127.0.0.1:8767 /mcp（代理网关）──> 业务 API
 ```
 
+> **电脑会关机，又想让常开的云端 Agent（如 Meta Muse）直接盯着 Moodle？** 不经过 Academic OS 的只读脚本见 [MUSE.md](MUSE.md)。
+
 网关本身不区分是哪种 Agent：只认 Bearer 令牌，权限按令牌范围给，撤销 30 秒内生效。管理 API 不经过网关。
 
 ## 三种连法
