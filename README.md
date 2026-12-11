@@ -19,6 +19,10 @@
 |---|---|
 | ![邮件候选核对](docs/images/board-mail-candidate.png) | ![全部待办与排程状态](docs/images/board-schedule.png) |
 
+| 一项作业拆成几个学习块 | “现在”页：今天该关注什么 |
+|---|---|
+| ![任务详情里的学习块](docs/images/board-study-blocks.png) | ![现在页](docs/images/now-page.png) |
+
 ## 下载 → 首次连接（三步）
 
 > 只支持 Windows 10/11 x64。不需要安装 Python。
@@ -56,12 +60,11 @@ Moodle 在同一页的“学校网页登录”连接，学校网址可以改（�
 想先看看效果，或者录屏、截图，可以用演示数据起一个独立的实例，里面的课程、邮件和学习块全是虚构的，也不会碰到你的真实数据：
 
 ```powershell
-./scripts/setup.ps1
-.venv/Scripts/python.exe scripts/demo-data.py --output demo
-.venv/Scripts/python.exe -m academic_os.cli --config demo/config.json run
+.\AcademicOS.exe --cli demo --output demo --password demo-password-1
+.\AcademicOS.exe --cli --config demo\config.json run
 ```
 
-这需要源码和 Python 3.11；生成的 `demo` 目录也可以交给便携版 `AcademicOS.exe --cli --config demo/config.json run` 运行。端口、登录方式和已知缺口见 [演示数据](docs/DEMO.md)。
+然后打开 `http://127.0.0.1:8775/board/`，用 `demo` / 你设的密码登录。不需要 Python；从源码运行时把 `.\AcademicOS.exe --cli` 换成 `.venv/Scripts/python.exe -m academic_os.cli`。端口、登录方式和已知缺口见 [演示数据](docs/DEMO.md)。
 
 ## 在手机和 iPad 上看
 
