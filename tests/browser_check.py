@@ -173,6 +173,18 @@ def main():
                 page.set_viewport_size({"width": 390, "height": 844})
                 page.screenshot(path=str(Path(tempfile.gettempdir()) / "academic-os-mobile-check.png"), full_page=True)
                 assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), "Mobile viewport overflow"
+                # Nothing connected: "/" is setup. Once the school is connected, "/" opens the board
+                # and account management stays reachable by its own address.
+                page.goto(url)
+                expect(page.get_by_role("heading", name="账号与同步", exact=True)).to_be_visible()
+                core.settings.moodle = {"enabled": True, "site_url": "https://moodle.example.test", "site_name": "测试学校"}
+                page.goto(url)
+                page.wait_for_url(url + "/board/")
+                page.goto(url + "/?page=config")
+                expect(page.get_by_role("heading", name="账号与同步", exact=True)).to_be_visible()
+                expect(page.get_by_text("已连接", exact=True)).to_be_visible()
+                core.settings.moodle = {}
+                page.goto(url + "/?page=config")
                 context.set_offline(True)
                 expect(page.get_by_role("alert").filter(has_text="连接中断")).to_be_visible()
                 context.set_offline(False)
