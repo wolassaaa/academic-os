@@ -4,8 +4,8 @@ const state = {session: null, page: 'config', data: {}, offline: false, lastUpda
 const app = document.getElementById('app');
 const dialog = document.getElementById('dialog');
 const closedStatuses = new Set(['completed', 'submitted', 'cancelled']);
-const names = {pending:'待开始',in_progress:'进行中',submitted:'已提交',completed:'已完成',cancelled:'已取消',unknown:'待确认',ready:'已核对',needs_date:'日期待确认',needs_analysis:'待人工分析',conflict:'存在冲突',draft:'待确认',confirmed:'已确认',queued:'排队中',running:'执行中',failed:'失败',delivered:'已送达',acknowledged:'已收到',snoozed:'稍后提醒',preview:'影子预览',sending:'投递中',ok:'正常',error:'异常',task:'任务',event:'活动',exam:'考试',assignment:'作业',quiz:'测验',workbench:'工作台',email:'邮件',feishu:'飞书',missing_estimate:'缺少用时估计',needs_review:'需要人工核对',insufficient_time:'可用时间不足',source_date:'来源日期冲突',calendar_edit:'日历编辑冲突',calendar_write:'日历写入冲突'};
-const navs = [['config','⚙','账号与同步','CONNECTIONS'],['items','▤','作业与截止','ASSIGNMENTS'],['sources','⇄','运行记录','OPERATIONS'],['overview','◈','总览','OVERVIEW'],['mail','✉','邮件收件箱','MAIL INBOX'],['plans','▦','计划草稿','PLAN DRAFTS'],['notices','♧','提醒中心','NOTIFICATIONS'],['tags','◇','标签管理','LABELS']];
+const names = {pending:'待开始',in_progress:'进行中',submitted:'已提交',completed:'已完成',cancelled:'已取消',unknown:'待确认',ready:'已核对',needs_date:'日期待确认',needs_analysis:'待人工分析',conflict:'存在冲突',draft:'待确认',confirmed:'已确认',queued:'排队中',running:'执行中',failed:'失败',delivered:'已送达',acknowledged:'已收到',snoozed:'稍后提醒',preview:'影子预览',sending:'投递中',ok:'正常',done:'完成',error:'异常',task:'任务',event:'活动',exam:'考试',assignment:'作业',quiz:'测验',workbench:'工作台',email:'邮件',feishu:'飞书',missing_estimate:'缺少用时估计',needs_review:'需要人工核对',insufficient_time:'可用时间不足',source_date:'来源日期冲突',calendar_edit:'日历编辑冲突',calendar_write:'日历写入冲突'};
+const navs = [['config','账号与同步'],['items','作业与截止'],['sources','运行记录'],['overview','总览'],['mail','邮件收件箱'],['plans','计划草稿'],['notices','提醒中心'],['tags','标签管理']];
 
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
@@ -24,7 +24,7 @@ function el(tag, attrs = {}, ...children) {
 const label = value => names[value] || value || '—';
 const btn = (text, action, cls = '', disabled = false) => el('button',{type:'button',class:cls,onclick:action,disabled},text);
 const badge = (text, tone = '') => el('span',{class:'badge '+tone},text);
-const empty = (title, detail = '') => el('div',{class:'empty'},el('div',{class:'empty-symbol','aria-hidden':'true'},'◇'),el('strong',{},title),detail);
+const empty = (title, detail = '') => el('div',{class:'empty'},el('strong',{},title),detail);
 function time(value, options = {}) {
   if (!value) return '尚无记录';
   const date = new Date(value);
@@ -102,16 +102,20 @@ function entryPage(){
   state.focusItemId=selected==='items'?query.get('item'):null;
   if(state.focusItemId){state.status='all';const view=query.get('view');if(['formal','mail_pending','mail_ignored'].includes(view))state.itemView=view;}return selected;
 }
-function brand() { return el('div',{class:'brand'},el('div',{class:'mark','aria-hidden':'true'},'A'),el('div',{},el('div',{class:'brand-name'},'Academic OS'),el('div',{class:'brand-sub'},'YOUR ACADEMIC COMPASS'))); }
+function brand() { return el('div',{class:'brand'},el('span',{class:'brand-mark','aria-hidden':'true'},el('i'),el('i')),'Academic OS'); }
 function shell() {
   const remote=state.session.remote;
   state.mailSearchRequest=null;state.mailPageData=null;state.mailError=null;state.mailLoading=false;
   if(!remote) state.mailFilters=readMailFilters();
-  const nav=el('nav',{class:'nav','aria-label':'主导航'});
-  for(const [id,icon,title] of navs.filter(n=>remote?n[0]==='overview':['config','items','mail','sources'].includes(n[0]))) nav.append(btn([el('span',{class:'nav-icon','aria-hidden':'true'},icon),title],()=>navigate(id),'nav-'+id));
-  if(!remote) nav.append(el('details',{},el('summary',{},'高级核对工具'),navs.filter(n=>!['config','items','mail','sources'].includes(n[0])).map(([id,icon,title])=>btn([icon+' ',title],()=>navigate(id),'nav-'+id))));
-  nav.append(el('a',{href:'/board/',class:'quiet small'},remote?'新看板 · 只读':'新看板'));
-  app.replaceChildren(el('div',{class:'shell'},el('aside',{class:'sidebar'},brand(),el('p',{class:'nav-label'},remote?'REMOTE DASHBOARD':'WORKSPACE'),nav,el('div',{class:'sidebar-foot'},el('strong',{},remote?'远程只读看板':'本地维护后台'),remote?'仅展示脱敏状态与时间安排':'账号授权、同步设置与异常核对。',btn('退出登录',logout,'quiet small'))),el('div',{class:'workspace'},el('header',{class:'topbar'},el('div',{class:'breadcrumb'},'工作台 / ',el('strong',{id:'breadcrumb'},'总览')),el('div',{class:'toolbar'},el('div',{id:'connection',class:'connection','aria-live':'polite'}),btn('↻ 刷新',()=>refresh(), 'small'),btn('退出',logout,'small'))),el('main',{id:'main',tabindex:'-1'}))));
+  const nav=el('nav',{class:'nav','aria-label':'主导航'},el('a',{href:'/board/',class:'nav-board'},'打开看板'));
+  const daily=['config','items','mail','sources'],entry=([id,title])=>btn(title,()=>navigate(id),'nav-'+id);
+  nav.append(...navs.filter(n=>remote?n[0]==='overview':daily.includes(n[0])).map(entry));
+  if(!remote) nav.append(el('details',{},el('summary',{},'高级核对工具'),navs.filter(n=>!daily.includes(n[0])).map(entry)));
+  app.replaceChildren(el('div',{class:'shell'},
+    el('aside',{class:'sidebar'},brand(),nav,el('div',{class:'sidebar-foot'},remote?'远程只读，修改请回到运行它的电脑。':state.session.username||'本机',el('div',{},btn('退出登录',logout,'quiet small')))),
+    el('div',{class:'workspace'},
+      el('header',{class:'topbar'},el('div',{class:'breadcrumb'},'管理 / ',el('strong',{id:'breadcrumb'},'总览')),el('div',{class:'toolbar'},el('div',{id:'connection',class:'connection','aria-live':'polite'}),btn('↻ 刷新',()=>refresh(), 'small'),btn('退出',logout,'small'))),
+      el('main',{id:'main',tabindex:'-1'}))));
   renderPage();
 }
 function navigate(page) { state.focusItemId=null;state.page=page; state.filter=''; renderPage(); document.getElementById('main')?.focus({preventScroll:true}); if(page==='sources')refresh(true,true); }
@@ -122,21 +126,21 @@ function updateConnection() {
 }
 function heading() {
   const nav=navs.find(n=>n[0]===state.page);
-  const subtitles={tags:'课程、作业、小组与自定义标签。相同名称以所属范围区分；同步不会覆盖人工标记。',overview:state.session.remote?'远程查看学业进展；修改请回到本地工作台。':'从来源到行动，为今天留出清晰的节奏。',items:'截止时间来自来源；学习安排通过草稿核对后确认。',mail:'以纯文本查看原始邮件与规则提取日期，人工核对后再采取行动。',plans:'确定性排程器根据优先级、截止时间和可用时间生成草稿。',notices:'确认收到、稍后提醒，或完成关联事项。',sources:'查看同步健康、日历方向与本地资料，追溯每一份输入。',config:'在这里登录账号、选择日历并检查后台运行。'};
-  return el('div',{class:'page-heading'},el('div',{},el('div',{class:'eyebrow'},nav[3]),el('h1',{},state.page==='overview'?'把学业，安排得从容。':nav[2]),el('p',{class:'subtitle'},subtitles[state.page])),state.page==='overview'?el('div',{class:'date-label'},new Date().toLocaleDateString('zh-CN',{month:'long',day:'numeric',weekday:'long'})):null);
+  const subtitles={tags:'课程、作业、小组与自定义标签。相同名称以所属范围区分；同步不会覆盖人工标记。',overview:state.session.remote?'远程查看学业进展；修改请回到本地工作台。':'从来源到行动，为今天留出清晰的节奏。',items:'截止时间来自来源；学习安排通过草稿核对后确认。',mail:'以纯文本查看原始邮件与规则提取日期，人工核对后再采取行动。',plans:'确定性排程器根据优先级、截止时间和可用时间生成草稿。',notices:'确认收到、稍后提醒，或完成关联事项。',sources:'查看同步健康、日历方向与本地资料，追溯每一份输入。',config:'先连学校，再连邮箱。账号只保存在这台电脑上。'};
+  return el('div',{class:'page-heading'},el('div',{},el('h1',{},state.page==='overview'?'把学业，安排得从容。':nav[1]),el('p',{class:'subtitle'},subtitles[state.page])),state.page==='overview'?el('div',{class:'date-label'},new Date().toLocaleDateString('zh-CN',{month:'long',day:'numeric',weekday:'long'})):null);
 }
 function renderPage() {
   if(!state.session?.authenticated)return;
   const main=document.getElementById('main'); if(!main)return;
   const nav=navs.find(n=>n[0]===state.page);
-  document.getElementById('breadcrumb').textContent=nav[2];
+  document.getElementById('breadcrumb').textContent=nav[1];
   for(const [id] of navs) { const button=document.querySelector('.nav-'+id); if(button){button.classList.toggle('active',id===state.page);button.setAttribute('aria-current',id===state.page?'page':'false');} }
   main.replaceChildren(heading());
   if(state.offline)main.append(el('div',{class:'banner error',role:'alert'},'连接中断。显示的是 '+(state.lastUpdated?time(state.lastUpdated):'尚未加载')+' 的数据；写入操作已暂停。点击“刷新”恢复连接。'));
   if(!state.data.dashboard){main.append(empty('尚未取得工作台数据','服务连接恢复后，请点击刷新。'));updateConnection();return;}
   const renders={overview:overview,items:itemsPage,mail:mailPage,plans:plansPage,notices:noticesPage,sources:sourcesPage,config:configPage,tags:tagsPage};
   main.append(renders[state.page]());
-  main.append(el('footer',{class:'page-foot'},el('span',{},'ACADEMIC OS  /  学业事务，由你掌握'),el('span',{},'模型分析未启用 · 每 30 秒刷新 · '+(state.data.config?.timezone||'浏览器本地时区'))));
+  main.append(el('footer',{class:'page-foot'},'每 30 秒自动刷新 · 时区 '+(state.data.config?.timezone||'跟随浏览器')));
   updateConnection();
 }
 function panel(title, subtitle, body, action) {return el('section',{class:'panel'},el('div',{class:'panel-head'},el('div',{},el('h2',{},title),subtitle?el('p',{class:'subtitle'},subtitle):null),action),body);}
@@ -150,7 +154,7 @@ function overview() {
   root.append(el('div',{class:'banner'+(h.data_stale?' warn':'')},el('span',{class:'symbol','aria-hidden':'true'},h.data_stale?'◷':'◈'),el('div',{},el('strong',{},h.mode==='shadow'?'影子模式运行中':'实时模式运行中'),' · '+(h.mode==='shadow'?'外部日历写入与外部提醒仅作预览。':'已启用外部同步与投递。')+' 模型分析未启用；邮件日期由规则提取，请人工核对。',h.data_stale?el('div',{},'后台工作进程尚未在线或心跳过期，来源数据可能不是最新。'):null)));
   const dueWeek=active.filter(i=>i.source_due_at&&new Date(i.source_due_at)<=new Date(Date.now()+7*86400000)).length;
   const stats=[['待处理事项',d.counts.active,'已完成事项不计入','highlight'],['近期截止',dueWeek,'含逾期与未来 7 天',''],['待核对事项',d.counts.review,'日期、分析或冲突待处理',''],['今日安排',today.length,'已确认的学习时间块','']];
-  root.append(el('div',{class:'stats'},stats.map(([name,value,foot,cls])=>el('div',{class:'stat '+cls},el('div',{class:'stat-label'},name,el('span',{'aria-hidden':'true'},'↗')),el('div',{class:'stat-number'},String(value).padStart(2,'0')),el('div',{class:'stat-foot'},foot)))));
+  root.append(el('div',{class:'stats'},stats.map(([name,value,foot,cls])=>el('div',{class:'stat '+cls},el('div',{class:'stat-label'},name),el('div',{class:'stat-number'},String(value).padStart(2,'0')),el('div',{class:'stat-foot'},foot)))));
   const todayBody=el('div',{class:'list'},today.length?today.map(i=>el('div',{class:'row'},el('div',{class:'timeline-clock'},time(i.scheduled_start,{month:undefined,day:undefined}),el('div',{class:'muted'},time(i.scheduled_end,{month:undefined,day:undefined}))),el('span',{class:'line-dot','aria-hidden':'true'}),el('div',{class:'row-main'},remote?el('div',{class:'row-title'},i.title):btn(i.title,()=>editItem(i.id),'text-button'),el('div',{class:'row-meta'},i.classification?.course||i.course||'课程待识别')),badge(label(i.status)))):empty('今天还没有学习安排',remote?'在本地工作台生成并确认计划后，会显示在这里。':'填写事项用时，生成草稿并确认后，今天的安排会显示在这里。'));
   const dueBody=el('div',{class:'list'},due.length?due.map(i=>el('div',{class:'row'},el('span',{class:'line-dot','aria-hidden':'true'}),el('div',{class:'row-main'},remote?el('div',{class:'row-title'},i.title):btn(i.title,()=>editItem(i.id),'text-button'),el('div',{class:'row-meta'},i.classification?.course||i.course||'课程待识别')),el('div',{class:'row-side'},el('strong',{},time(i.source_due_at)),badge(new Date(i.source_due_at)<new Date()?'已逾期':label(i.review_state),new Date(i.source_due_at)<new Date()?'error':i.review_state==='ready'?'neutral':'warn')))):empty('暂无有截止日期的事项','同步来源或手动补充事项后，按截止时间显示。'));
   const healthBody=el('div',{class:'list'},el('div',{class:'row'},el('div',{class:'row-main'},el('div',{class:'row-title'},'后台工作进程'),el('div',{class:'row-meta'},'最近心跳 '+time(h.heartbeat))),badge(h.worker_online?'在线':'离线',h.worker_online?'':'warn')),h.sources.length?h.sources.slice(0,4).map(s=>el('div',{class:'row'},el('div',{class:'row-main'},el('div',{class:'row-title'},s.id),el('div',{class:'row-meta'},'成功同步 '+time(s.last_success))),badge(label(s.status),s.status==='ok'?'':'error'))):empty('尚无同步记录','配置来源并启动工作进程后显示。'));
@@ -486,26 +490,34 @@ function configPage() {
   const c=state.data.config, connections=state.data.connections;
   const run=async(action)=>{try{await action();await refresh(true,true);}catch(error){toast(error.message,true);}};
   const google=el('div',{class:'panel-body stack'});
-  google.append(el('p',{class:'subtitle'},'登录 Google 后保留离线授权。选择需要读取的日历，以及唯一一个用于写入安排的日历。'));
+  google.append(el('p',{class:'subtitle'},'用来读 Gmail 里的课程邮件和你的日历。不想建 Google Cloud 项目，也可以只用 Gmail 应用专用密码收信，步骤见 docs/IMAP.md。'));
   for(const account of connections.google_accounts) {
     google.append(el('div',{class:'banner'},el('strong',{},account.email||account.id),el('p',{},'已保存授权 · 自动续期 · 最近验证 '+time(account.last_checked)),el('p',{},(account.calendars||[]).map(x=>(x.name||x.id)+(x.write?'（写入）':'（读取）')).join('、')||'尚未选择日历'),el('div',{class:'form-actions'},btn('检查连接 / 选择日历',()=>calendarDialog(account)),btn('重新登录',()=>run(()=>authorize('/connections/google/authorize',{account_id:account.id}))),btn('修复授权',()=>run(()=>authorize('/connections/google/authorize',{account_id:account.id,force_consent:true}))),btn('断开账号',()=>{if(confirm('断开此账号？历史记录保留，停止后续同步。'))run(()=>mutate('/connections/google/'+account.id,'DELETE',undefined,false,'已断开账号'));}))));
   }
-  if(!connections.google_accounts.length) google.append(empty('尚未连接 Google','点击登录，使用你自己的账号完成授权。'));
-  google.append(btn('＋ 登录 Google 账号',()=>run(()=>authorize('/connections/google/authorize',{})),'primary',!connections.google_client_configured));
+  google.append(btn('＋ 登录 Google 账号',()=>run(()=>authorize('/connections/google/authorize',{})),connections.moodle?.enabled?'primary':'',!connections.google_client_configured));
   const clientFile=el('input',{type:'file',accept:'.json,application/json','aria-label':'Google 桌面客户端 JSON'});
   clientFile.addEventListener('change',()=>run(async()=>{const file=clientFile.files[0];if(!file)return;if(file.size>20000)throw new Error('客户端文件过大。');await mutate('/connections/google/client','POST',{client_json:await file.text()},false,'Google 客户端已保存，可以登录账号。');}));
-  if(!connections.google_client_configured)google.append(el('div',{class:'banner error wrap'},el('div',{},el('strong',{},'还没有上传 Google 桌面客户端'),el('p',{},'Academic OS 是自部署的：在你自己的 Google Cloud 项目里建一个 Desktop app 类型的 OAuth 客户端，下载 JSON 后在这里选择上传，然后再登录账号。步骤见 docs/GOOGLE-AUTH-RELEASE.md。')),clientFile));
+  for(const account of connections.imap_accounts||[])google.append(el('div',{class:'banner'},el('div',{},el('strong',{},account.email||account.username||account.id),el('p',{},'IMAP 收信 · '+(account.password_set?'应用专用密码已保存':'还没有保存应用专用密码')))));
+  if(!connections.google_client_configured)google.append(el('div',{class:'banner wrap'},el('div',{},el('strong',{},'用 Google 登录前，要先上传桌面客户端 JSON'),el('p',{},'在你自己的 Google Cloud 项目里建一个 Desktop app 类型的 OAuth 客户端，下载 JSON 后在这里上传。步骤见 docs/GOOGLE-AUTH-RELEASE.md。')),clientFile));
   const proxy=inputField('Google 代理（留空为直连）','url',connections.google_proxy||'',{placeholder:'http://127.0.0.1:7897'});
   google.append(el('p',{class:'subtitle'},connections.google_network_mode==='auto'?'网络由程序自动检测，无需填写代理。':'已使用维护入口指定的网络设置。'),el('details',{},el('summary',{},'高级维护：应用组件与网络'),connections.google_client_configured?clientFile:'',proxy.node,btn('自动检测网络',()=>run(()=>mutate('/connections/proxy','POST',{mode:'auto',proxy:null},false,'已恢复自动网络检测'))),btn('使用指定代理',()=>run(()=>mutate('/connections/proxy','POST',{mode:'manual',proxy:proxy.input.value.trim()},false,'网络设置已生效'))),btn('仅直连',()=>run(()=>mutate('/connections/proxy','POST',{mode:'direct',proxy:null},false,'已切换为直连')))));
   const moodle=connections.moodle||{};
   const site=inputField('Moodle 学校网址','url',moodle.site_url||'https://buelearning.hkbu.edu.hk',{required:true});
-  const school=el('div',{class:'panel-body stack'},site.node,el('p',{class:'subtitle'},moodle.enabled?`${moodle.site_name||'Moodle'} · ${moodle.username||''} · 最近验证 ${time(moodle.last_checked)}`:'尚未连接学校账号。学校的 SSO 和多因素验证在系统浏览器中完成。'),btn('学校网页登录',()=>run(()=>authorize('/connections/moodle/authorize',{site_url:site.input.value.trim()})),'primary'));
+  const school=el('div',{class:'panel-body stack'},site.node,el('p',{class:'subtitle'},moodle.enabled?`${moodle.site_name||'Moodle'} · ${moodle.username||''} · 最近验证 ${time(moodle.last_checked)}`:'点下面的按钮会弹出学校的登录窗口，和平时登录 Moodle 一样。登录完这里会自动更新。'),btn('学校网页登录',()=>run(()=>authorize('/connections/moodle/authorize',{site_url:site.input.value.trim()})),'primary'));
   const schoolHealth=state.data.dashboard.health.sources.find(x=>x.id==='moodle');
   if(schoolHealth?.status==='error')school.append(el('div',{class:'banner error'},'学校采集存在未读到的数据，已保留成功读取的作业。部分课程或测验可能限制权限；请在运行记录核对，提交状态未知时不会自动视为已提交。',btn('查看运行记录',()=>navigate('sources'))));
   if(moodle.enabled)school.append(el('div',{class:'form-actions'},btn('检查学校连接',()=>run(async()=>{const r=await api('/connections/moodle/check','POST',{});toast(`连接成功：${r.site_name}，${r.courses} 门课程`);})),btn('断开学校账号',()=>{if(confirm('停止 Moodle 同步？历史作业记录保留。'))run(()=>mutate('/connections/moodle','DELETE',undefined,false,'学校账号已断开'));})));
   const token=inputField('Moodle 移动服务 token','password','',{autocomplete:'off'});
   school.append(el('details',{},el('summary',{},'学校禁用网页登录时：使用已有移动授权'),el('p',{class:'subtitle'},'学校必须开放 Moodle 移动服务。若学校强制自己的客户端或禁用服务，请使用本机已有授权，或从学校支持的方式取得移动服务 token。'),token.node,btn('验证并保存学校授权',()=>run(async()=>{await mutate('/connections/moodle/token','POST',{site_url:site.input.value.trim(),token:token.input.value},false,'学校连接验证成功');token.input.value='';}))));
-  return el('div',{class:'stack'},el('div',{class:'banner'},c.mode==='shadow'?'影子模式运行中：真实读取邮件、作业与日历，写入只生成预览。模型分析未启用。':'实时同步运行中 · 模型分析未启用'),panel('Google 账号与日历','连接、授权和同步范围',google),panel('Moodle 学校账号','只读采集课程、作业、截止与提交状态',school),panel('本机已有授权','接入旧系统保存的账号，先真实验证再保存',el('div',{class:'panel-body'},btn('检查并接入本机已有授权',()=>run(async()=>{const r=await mutate('/connections/import-existing','POST',{},false);toast(r.results.length?r.results.map(x=>x.ok?`${x.kind} 已验证并连接 ${x.email||''}`:`${x.kind}：${x.error}`).join('；'):'没有找到可接入的旧授权。');})))),el('details',{},el('summary',{},'当前生效配置与维护工具'),el('pre',{class:'code'},JSON.stringify(c,null,2)),btn('邮件核对',()=>navigate('mail')),btn('计划草稿',()=>navigate('plans')),btn('提醒记录',()=>navigate('notices'))));
+  const step=(number,done,node)=>{node.classList.add('step');node.classList.toggle('done',done);node.dataset.step=number;return node;};
+  const mailReady=connections.google_accounts.length>0||(connections.imap_accounts||[]).some(a=>a.password_set);
+  const status=done=>badge(done?'已连接':'未连接',done?'':'neutral');
+  return el('div',{class:'stack'},
+    step(1,!!moodle.enabled,panel('Moodle 学校账号','课程、作业、测验、截止日期和提交状态，只读取，不提交',school,status(moodle.enabled))),
+    step(2,mailReady,panel('Google 账号与日历','课程邮件和空闲时间，可以以后再连',google,status(mailReady))),
+    step(3,false,panel('打开看板','平时只用看这一页',el('div',{class:'panel-body stack'},el('p',{class:'subtitle'},moodle.enabled?'作业、截止日期和学习安排都在看板里。':'连上学校后，同步到的作业和截止日期会出现在看板里。'),el('a',{href:'/board/',class:'button-link'+(moodle.enabled?' primary':'')},'去看板')))),
+    el('div',{class:'banner'},c.mode==='shadow'?'影子模式运行中：会真实读取邮件、作业和日历，但不会写进你的日历，只生成预览。':'实时同步运行中：确认过的安排会写进你选的日历。'),
+    el('details',{},el('summary',{},'当前生效配置与维护工具'),el('div',{class:'stack'},panel('本机已有授权','接入旧系统保存的账号，先真实验证再保存',el('div',{class:'panel-body'},btn('检查并接入本机已有授权',()=>run(async()=>{const r=await mutate('/connections/import-existing','POST',{},false);toast(r.results.length?r.results.map(x=>x.ok?`${x.kind} 已验证并连接 ${x.email||''}`:`${x.kind}：${x.error}`).join('；'):'没有找到可接入的旧授权。');})))),el('pre',{class:'code'},JSON.stringify(c,null,2)),el('div',{class:'actions'},btn('邮件核对',()=>navigate('mail')),btn('计划草稿',()=>navigate('plans')),btn('提醒记录',()=>navigate('notices'))))));
 }
 
 async function authorize(path,body) {
@@ -547,6 +559,22 @@ async function calendarDialog(account) {
     openDialog('选择 '+result.email+' 的日历',content);
   } catch(error){toast(error.message,true);}
 }
+// A tear-off calendar: yesterday's leaf comes away, today's date and month stay.
+function tearoff(now) {
+  const month=date=>date.toLocaleDateString('zh-CN',{year:'numeric',month:'long'}),week=date=>date.toLocaleDateString('zh-CN',{weekday:'long'});
+  const face=date=>[el('div',{class:'leaf-head'},month(date),el('b',{},week(date))),el('div',{class:'leaf-day'},date.getDate())];
+  const year=now.getFullYear(),index=now.getMonth(),today=now.getDate();
+  const blanks=(new Date(year,index,1).getDay()+6)%7,days=new Date(year,index+1,0).getDate();
+  const grid=el('div',{class:'leaf-grid'},[...'一二三四五六日'].map(d=>el('span',{class:'week'},d)),Array.from({length:blanks},()=>el('span')),Array.from({length:days},(_,i)=>el('span',{class:i+1<today?'past':i+1===today?'today':''},i+1)));
+  return el('div',{class:'tearoff',role:'img','aria-label':`今天是${month(now)}${today}日，${week(now)}`},el('div',{class:'tearoff-bind'},el('i'),el('i')),el('div',{class:'leaf leaf-today'},face(now),grid),el('div',{class:'leaf leaf-yesterday'},face(new Date(year,index,today-1))));
+}
+// Once the school or a mailbox is connected, a plain visit means "show me my work", not account settings.
+async function openBoardWhenReady() {
+  const query=new URLSearchParams(location.search);
+  if(state.session.remote||query.has('page')||query.has('next'))return false;
+  try{const c=await api('/connections');if(!c.moodle?.enabled&&!c.google_accounts.length&&!(c.imap_accounts||[]).some(a=>a.password_set))return false;}catch{return false;}
+  location.replace('/board/');return true;
+}
 function loginScreen() {
   const setup=!state.session.initialized&&!state.session.remote;
   const username=inputField('用户名','text','',{required:true,autocomplete:'username',maxlength:100});
@@ -554,11 +582,18 @@ function loginScreen() {
   const repeat=setup?inputField('再次输入密码','password','',{required:true,autocomplete:'new-password',minlength:8,maxlength:500}):null;
   const submit=el('button',{type:'submit',class:'primary'},setup?'创建本地账号':'登录工作台');
   const form=el('form',{},username.node,password.node,repeat?.node,submit);
-  form.addEventListener('submit',async e=>{e.preventDefault();submit.disabled=true;try{if(setup){if(password.input.value!==repeat.input.value)throw new Error('两次密码输入不一致。');await api('/setup','POST',{username:username.input.value.trim(),password:password.input.value});state.session.initialized=true;}const result=await api('/login','POST',{username:username.input.value.trim(),password:password.input.value});state.session={...state.session,...result,authenticated:true};const next=nextPage();if(next){location.replace(next);return;}state.data={};state.lastUpdated=null;state.offline=false;state.page=entryPage();shell();await refresh();}catch(error){formError(form,error);if(setup&&state.session.initialized){loginScreen();toast('账号已创建，请登录。'+error.message,true);}}finally{submit.disabled=false;}});
-  app.replaceChildren(el('div',{class:'login-screen'},el('section',{class:'login-art'},brand(),el('h1',{},'把学业，',el('br'),'安排得从容。'),el('p',{},'课程、邮件、截止日期与学习计划，汇聚在一个安静而可靠的工作台。'),el('div',{class:'login-line'}),el('div',{class:'login-foot'},'CLARITY BEFORE ACTION')),el('div',{class:'login-area'},el('div',{class:'login-box'},el('div',{class:'eyebrow'},state.session.remote?'READ-ONLY DASHBOARD':'LOCAL WORKSPACE'),el('h1',{},setup?'建立你的工作台':'欢迎回来'),el('p',{class:'subtitle'},setup?'设置本地管理账号，密码至少 8 个字符。':state.session.remote?'使用本地账号登录远程只读看板。':'登录后查看真实的来源与学业进展。'),form,el('p',{class:'login-caption'},!state.session.initialized&&state.session.remote?'工作台尚未初始化，请先在本地 8765 端口创建账号。':'忘记密码？请在后台主机运行 reset-password 重置；重置后所有浏览器需重新登录。')))));
+  form.addEventListener('submit',async e=>{e.preventDefault();submit.disabled=true;try{if(setup){if(password.input.value!==repeat.input.value)throw new Error('两次密码输入不一致。');await api('/setup','POST',{username:username.input.value.trim(),password:password.input.value});state.session.initialized=true;}const result=await api('/login','POST',{username:username.input.value.trim(),password:password.input.value});state.session={...state.session,...result,authenticated:true};const next=nextPage();if(next){location.replace(next);return;}if(await openBoardWhenReady())return;state.data={};state.lastUpdated=null;state.offline=false;state.page=entryPage();shell();await refresh();}catch(error){formError(form,error);if(setup&&state.session.initialized){loginScreen();toast('账号已创建，请登录。'+error.message,true);}}finally{submit.disabled=false;}});
+  const waiting=!state.session.initialized&&state.session.remote;
+  app.replaceChildren(el('div',{class:'login-screen'},
+    el('div',{class:'login-desk'},brand(),tearoff(new Date())),
+    el('div',{class:'login-box'},
+      el('h1',{},setup?'建立你的工作台':'欢迎回来'),
+      el('p',{class:'subtitle'},waiting?'这里还没有账号。请到运行 Academic OS 的电脑上，点小窗口里的“打开工作台”创建。':setup?'设一个只在这台电脑上用的账号，密码至少 8 位。':state.session.remote?'远程只读：可以看，不能改。':'登录后查看作业、截止日期和学习安排。'),
+      waiting?null:form,
+      waiting?null:el('p',{class:'login-caption'},setup?'下一步：连接学校 Moodle。':'忘记密码：点 Academic OS 小窗口里的“忘记密码 / 重置”，或在运行它的电脑上执行 reset-password。'))));
 }
 async function logout() {try{await api('/logout','POST');state.session.authenticated=false;state.data={};dialog.close();loginScreen();toast('已退出登录');}catch(error){toast(error.message,true);}}
-async function boot() {try{state.session=await api('/session');if(state.session.authenticated){state.page=entryPage();shell();await refresh();}else loginScreen();}catch(error){app.replaceChildren(el('div',{class:'boot'},'Academic OS',el('span',{},error.message),btn('重新连接',boot,'primary section-gap')));}}
+async function boot() {try{state.session=await api('/session');if(state.session.authenticated){if(await openBoardWhenReady())return;state.page=entryPage();shell();await refresh();}else loginScreen();}catch(error){app.replaceChildren(el('div',{class:'boot'},'Academic OS',el('span',{},error.message),btn('重新连接',boot,'primary section-gap')));}}
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh(true);});
 setInterval(()=>{if(!document.hidden)refresh(true);},30000);
 window.addEventListener('online',()=>refresh(true));
