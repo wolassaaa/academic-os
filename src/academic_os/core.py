@@ -279,6 +279,12 @@ class Core:
                 normalized = {k: record[k] for k in ("title", "course", "course_id", "course_site", "kind", "due_at", "submission_status", "url", "weight_pct", "estimate_minutes", "review_state", "evidence_text") if k in record}
                 if "due_at" in normalized:
                     normalized["due_at"] = iso(normalized["due_at"])
+                if "title" in normalized:  # one odd subject must not stop every record after it
+                    title = str(normalized["title"] or "").strip()
+                    if not title:
+                        normalized["title"] = "(无标题)"
+                    elif len(title) > 500:
+                        normalized["title"] = title[:499] + "…"
                 previous = db.execute("SELECT * FROM source_records WHERE source=? AND source_id=?", (source, sid)).fetchone()
                 legacy = [str(value) for value in record.get("legacy_source_ids", []) if str(value) != sid]
                 if legacy:
