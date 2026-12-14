@@ -70,7 +70,7 @@ Windows 上直接用 Python；WSL 或 macOS 上加 `--paste`，按提示粘贴�
 python scripts/agent/moodle_watch.py login --site https://<学校 Moodle 地址>
 ```
 
-浏览器登录完会问是否打开 moodlewatch，选“打开”。终端最后一行是令牌，只显示这一次；同时存进 `%USERPROFILE%\.moodle-watch\config.json`，方便你在本机先跑 `check`、`run` 试一下。
+浏览器登录完会问是否打开 moodlewatch，选“打开”。终端最后一行是令牌，只显示这一次；同时存进 `%USERPROFILE%\.moodle-watch\config.json`（脚本会把这个文件设成只有你自己能读），方便你在本机先跑 `check`、`run` 试一下。
 
 ## 第 2 步：放到常开的地方
 
