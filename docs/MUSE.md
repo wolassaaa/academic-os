@@ -26,22 +26,34 @@
 | `login --site <学校 Moodle 地址>` | 你自己的电脑，一次 | 打开学校的正常登录页，登录后拿到 Moodle 手机 App 令牌，只显示一次 |
 | `check` | 云电脑 | 测一次连通，返回站点名和课程数 |
 | `run` | 云电脑，定时 | 读课程、作业、测验和“需要处理”的时间线，和上一次比，输出新增、改动、消失、该发的截止提醒和接下来 14 天的截止 |
+| `done <id>` | 云电脑 | 你自己说这一项做完了（例如 `done assign:101`），之后不再提醒；`--undo` 撤销 |
 
-**提醒**（`--remind`，默认 `72,24,3`，单位小时；加上 `0` 表示截止后还没交再提醒一次）：
+**什么算截止**：作业的截止时间、测验的关闭时间，以及时间线里类型为 due、close、closesubmission、closeassessment 的事件。“开放”类事件（open、opensubmission、openassessment）永远不算截止。同一个活动有几个截止（比如互评的“提交截止”和“评审截止”），各算一项，不会只留一个。截止已经过去 30 天以上的项目直接丢掉，不报消失。课程的结束日期过了也照样读，因为学期末还可能有截止。
+
+**提醒**（`--remind`，默认 `72,24,3`，单位小时；加上 `0` 表示截止后 48 小时内还没交再提醒一次）：
 
 - 每一项、每个截止时间、每一档最多提醒一次；老师延期后按新时间从头开始。
-- 已经交了（这一项离开了 Moodle 的“需要处理”时间线）就不提醒。读不到时间线时照样提醒，并注明“如果已经交了请忽略”：漏一次截止比多一条消息代价大。
+- 停发的依据，按顺序：
+  1. 你用 `done` 标记过。
+  2. 这一项还在 Moodle 的“需要处理”时间线里：说明没交，照常提醒。
+  3. 不在时间线里的作业和测验：到某一档要发时，才问一次学校的记录（作业的提交状态、测验有没有完成的作答）。学校说交了就不再提醒；说没交就提醒（“查看即完成”的活动打开一下就会离开时间线，所以离开时间线不等于交了）。
+  4. 学校的记录读不到时照样提醒，并注明“如果已经交了请忽略”：漏一次截止比多一条消息代价大。
 - 电脑或云主机停了一阵再跑，只发当前这一档，不会把错过的几档一起补发。
+- Moodle 读不到的时候（令牌失效、学校维护），按最后一次读到的数据继续提醒，并注明数据是什么时候的。
 - 这些记录都在状态文件里，不靠 Agent 记忆。
 
 **输出**：
 
-- `run` 最后一行是一个 JSON。`notify` 为 true 才需要告诉你（有变化、有提醒、出了新错误、错误恢复了），`summary` 是可以直接转述的中文。
-- 读取失败时 `ok` 为 false，以前读到的作业原样保留，所以学校维护或网络断掉不会被当成“作业都没了”，恢复后也不会当成“全是新作业”。同一个错误 24 小时内只让 `notify` 为 true 一次。
-- `run --quiet` 只打印要告诉你的中文，没有要说的就什么都不打印，并且总是返回 0。不带任何参数运行脚本等于 `run --quiet`。这是给“把脚本输出原样转发、不调用模型”的调度器用的。
-- “消失”只针对作业和测验，而且只看你还在上的课：学期结束、论坛帖子做完离开时间线，都不算消失。
+- `run` 最后一行是一个 JSON。`notify` 为 true 才需要告诉你（有变化、有提醒、出了要报的错误、错误恢复了），`summary` 是可以直接转述的中文。
+- 读取失败时 `ok` 为 false，以前读到的作业原样保留，所以学校维护或网络断掉不会被当成“作业都没了”，恢复后也不会当成“全是新作业”。只有一部分读失败（测验接口、时间线、某一门课的作业）时，只有那一部分沿用上次的数据。
+- 同一个错误 24 小时内只报一次。连不上学校、学校返回维护页这类暂时问题，持续 3 小时以上才报。报过的错误恢复时会说一句“已恢复”。
+- `run --quiet` 只打印要告诉你的中文，没有要说的就什么都不打印，并且已知错误也返回 0。`--empty-output NO_REPLY` 让它在没话说时打印 `NO_REPLY`（给需要静默标记的调度器）。不带任何参数运行脚本等于 `run --quiet`。这是给“把脚本输出原样转发、不调用模型”的调度器用的。
+- 脚本自己的 bug 只打印一行固定的中文并返回 3，详情写进状态文件旁边的 `moodle-watch-error.log`，不会把 traceback 或令牌发进聊天。
+- 一次运行最多 240 秒（`--budget-seconds`），单个请求最多 30 秒，避免撞上调度器的超时。同一个状态文件同时只跑一次，第二个直接安静退出。
+- 状态先写到临时文件，打印成功后才替换旧状态，并保留一份 `state.json.bak`。所以打印失败不会丢掉这次的“新增”，状态文件坏了会自动用备份。
+- “消失”只针对作业和测验，而且只看你选了的课：论坛帖子做完离开时间线、截止过了很久，都不算消失。
 
-只会调用 5 个只读接口：`core_webservice_get_site_info`、`core_enrol_get_users_courses`、`mod_assign_get_assignments`、`mod_quiz_get_quizzes_by_courses`、`core_calendar_get_action_events_by_timesort`（时间线按 50 条一页翻完）。学校没开放测验或时间线接口时，跳过这一项并写进 `warnings`，作业照常读。
+只会调用 7 个只读接口：`core_webservice_get_site_info`、`core_enrol_get_users_courses`、`mod_assign_get_assignments`、`mod_quiz_get_quizzes_by_courses`、`core_calendar_get_action_events_by_timesort`（时间线按 50 条一页翻完，最多 20 页）、`mod_assign_get_submission_status`、`mod_quiz_get_user_attempts`（后两个只在某一档要发时调用）。学校没开放测验、时间线或提交状态接口时，跳过这一项并写进 `warnings`，作业照常读。
 
 ## 先知道的风险
 
@@ -75,7 +87,7 @@ python scripts/agent/moodle_watch.py login --site https://<学校 Moodle 地址>
   ```bash
   openclaw cron create "0 */2 * * *" --name moodle-watch --command "python3 ~/moodle-watch/moodle_watch.py run --quiet"
   ```
-  `openclaw cron` 和 `openclaw automations` 是同一个命令的两种写法；command 负载不启动模型，非空输出才投递。投递到哪个渠道，按你的 OpenClaw 配置加参数。
+  `openclaw cron` 和 `openclaw automations` 是同一个命令的两种写法；command 负载不启动模型，非空输出才投递。投递到哪个渠道，按你的 OpenClaw 配置加参数。如果你的配置要求没话说时输出 `NO_REPLY`，在命令后面加 `--empty-output NO_REPLY`。
 - **普通 Linux**：crontab 里每 2 小时跑一次，输出非空时用你习惯的方式发出去（邮件、`curl` 到 IM 机器人）。
 
 ### Meta Muse（经模型转述）
@@ -96,5 +108,6 @@ python scripts/agent/moodle_watch.py login --site https://<学校 Moodle 地址>
 ## 没有验证的
 
 - Muse 的自定义连接器、凭据存储和定时任务，Hermes 的 `--no-agent`、OpenClaw 的 command 负载：写法来自各自官方文档（2026-12 核对），没有在真实账号上走过。Hermes 的 `--script` 能不能带参数没写明，所以上面用的是不带参数的默认行为。
-- 真实学校站点：测试只用了本地假 Moodle。学校是否允许 `moodlewatch` 这个跳转、是否开放这 5 个接口，要第一次 `login`、`check` 时才知道。
+- 真实学校站点：测试只用了本地假 Moodle。学校是否允许 `moodlewatch` 这个跳转、是否开放这 7 个接口，要第一次 `login`、`check` 时才知道。
+- 状态文件要能留下来：如果调度器每次都在全新的沙箱里跑，脚本每次都会当成第一次运行，只发基线清单、永远不发“新增”。第一次运行的输出里会写出状态文件的路径，每次都看到这一条就说明它没保存下来，要把 `MOODLE_WATCH_HOME` 指到会保留的目录。
 - Linux：只用标准库，Windows 专用的部分（登录时注册临时跳转）已隔开，但还没在 Linux 上跑过。

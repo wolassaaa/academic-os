@@ -53,7 +53,7 @@ class FakeMoodle:
                     reply = {'exception': 'moodle_exception', 'errorcode': fake.errors[function]}
                 else:
                     reply = fake.reply(function, form)
-                data = json.dumps(reply).encode()
+                data = fake.html.encode() if fake.html else json.dumps(reply).encode()
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/json')
                 self.send_header('Content-Length', str(len(data)))
@@ -69,6 +69,7 @@ class FakeMoodle:
 
         self.courses = [{'id': 1, 'fullname': 'DEMO 2020', 'enddate': 0}, {'id': 2, 'fullname': 'DEMO 3030', 'enddate': 0},
                         {'id': 3, 'fullname': 'OLD 1000', 'enddate': now - 400 * DAY}]
+        self.submitted, self.quiz_finished, self.assign_warnings, self.html = set(), set(), [], ''
 
     def reply(self, function, form=None):
         form = form or {}
@@ -78,7 +79,13 @@ class FakeMoodle:
         if function == 'core_enrol_get_users_courses':
             return self.courses
         if function == 'mod_assign_get_assignments':
-            return {'courses': [{'id': 1, 'fullname': 'DEMO 2020', 'assignments': self.assignments}] if 1 in asked else []}
+            return {'courses': [{'id': 1, 'fullname': 'DEMO 2020', 'assignments': self.assignments}] if 1 in asked else [],
+                    'warnings': self.assign_warnings}
+        if function == 'mod_assign_get_submission_status':
+            status = 'submitted' if int(form['assignid']) in self.submitted else 'new'
+            return {'lastattempt': {'submission': {'status': status}}}
+        if function == 'mod_quiz_get_user_attempts':
+            return {'attempts': [{'state': 'finished'}] if int(form['quizid']) in self.quiz_finished else []}
         if function == 'mod_quiz_get_quizzes_by_courses':
             return {'quizzes': [q for q in self.quizzes if q['course'] in asked]}
         if function == 'core_calendar_get_action_events_by_timesort':
@@ -122,9 +129,10 @@ def test_run_reports_baseline_then_only_real_changes(fake, tmp_path):
     assert ids == ['assign:101', 'quiz:201', 'forum:301']
     report = next(i for i in result['upcoming'] if i['id'] == 'assign:101')
     assert report['todo'] is True and report['course'] == 'DEMO 2020' and report['title'] == 'Reading report'
-    # old courses are not asked for; courseids use Moodle's indexed form encoding
+    # every enrolled course is asked for (an ended course can still have a deadline); Moodle's indexed form encoding
     assigns = next(form for function, form in fake.calls if function == 'mod_assign_get_assignments')
-    assert {k: v for k, v in assigns.items() if k.startswith('courseids')} == {'courseids[0]': '1', 'courseids[1]': '2'}
+    assert {k: v for k, v in assigns.items() if k.startswith('courseids')} == {'courseids[0]': '1', 'courseids[1]': '2',
+                                                                               'courseids[2]': '3'}
 
     again = last(run_script(['run'], fake, tmp_path))
     assert again['changed'] is False and again['summary'].startswith('Moodle 没有变化')
@@ -195,12 +203,48 @@ def test_a_part_that_fails_once_keeps_its_items(fake, tmp_path, function, code):
     assert back['added'] == [] and back['changed'] is False
 
 
-def test_items_of_an_ended_course_drop_silently(fake, tmp_path):
+def test_an_ended_course_is_still_watched_and_old_deadlines_drop_silently(fake, tmp_path):
+    fake.courses[0]['enddate'] = int(time.time()) - 60 * DAY  # end date already passed, a deadline still ahead
+    fake.assignments.append({'id': 13, 'cmid': 103, 'name': 'Old lab', 'duedate': int(time.time()) - 20 * DAY, 'cutoffdate': 0})
+    first = last(run_script(['run'], fake, tmp_path))
+    assert 'assign:101' in {i['id'] for i in first['upcoming']}
+    state = json.loads((tmp_path / 'state.json').read_text(encoding='utf-8'))
+    assert 'assign:101' in state['items'] and 'assign:103' in state['items']
+    later = int(time.time()) + 15 * DAY  # Old lab is now more than 30 days past: dropped, never "gone"
+    result = last(run_script(['run', '--now', str(later)], fake, tmp_path))
+    assert result['removed'] == [] and '消失' not in result['summary']
+    state = json.loads((tmp_path / 'state.json').read_text(encoding='utf-8'))
+    assert 'assign:103' not in state['items'] and 'assign:101' in state['items']
+
+
+def test_each_deadline_of_an_activity_is_its_own_item_and_opens_is_never_a_deadline(fake, tmp_path):
+    now = int(time.time())
+    fake.quizzes.clear()
+    fake.errors['mod_quiz_get_quizzes_by_courses'] = 'wsfunctionnotavailable'
+    workshop = {'modulename': 'workshop', 'instance': 5, 'url': 'https://demo.example/mod/workshop/view.php?id=501',
+                'course': {'id': 2, 'fullname': 'DEMO 3030'}, 'action': {'actionable': True}}
+    quiz = {'modulename': 'quiz', 'instance': 21, 'url': 'https://demo.example/mod/quiz/view.php?id=201',
+            'course': {'id': 1, 'fullname': 'DEMO 2020'}, 'action': {'actionable': True}}
+    fake.events = [dict(workshop, id=950, name='Peer review submission closes', eventtype='closesubmission', timesort=now - DAY),
+                   dict(workshop, id=951, name='Peer review assessment closes', eventtype='closeassessment', timesort=now + 5 * DAY),
+                   dict(quiz, id=960, name='Week 5 quiz opens', eventtype='open', timesort=now - 3600),
+                   dict(quiz, id=961, name='Week 5 quiz closes', eventtype='close', timesort=now + 2 * DAY)]
+    run_script(['run', '--now', str(now)], fake, tmp_path)
+    result = last(run_script(['run', '--now', str(now + 2 * DAY + 3600)], fake, tmp_path))
+    tiers = {(r['id'], r['tier']) for r in result['reminders']}
+    assert ('workshop:501:closeassessment', 72) in tiers
+    state = json.loads((tmp_path / 'state.json').read_text(encoding='utf-8'))
+    assert state['items']['quiz:201']['due'] == now + 2 * DAY and state['items']['quiz:201']['title'] == 'Week 5 quiz closes'
+    assert state['items']['workshop:501:closesubmission']['due'] == now - DAY
+
+
+def test_a_course_warning_keeps_that_courses_items(fake, tmp_path):
     run_script(['run'], fake, tmp_path)
-    fake.courses[0]['enddate'] = int(time.time()) - 60 * DAY  # semester over
-    fake.events = [e for e in fake.events if e['course']['id'] != 1]
+    fake.assign_warnings = [{'item': 'course', 'itemid': 1, 'warningcode': '1', 'message': 'No access rights in module context'}]
+    fake.assignments.clear()
     result = last(run_script(['run'], fake, tmp_path))
-    assert result['removed'] == [] and result['changed'] is False
+    assert result['removed'] == [] and 'assign:101' in {i['id'] for i in result['upcoming']}
+    assert 'mod_assign_get_assignments:course 1:1' in result['warnings']
 
 
 def test_timeline_is_read_page_by_page(fake, tmp_path):
@@ -250,15 +294,127 @@ def test_machine_off_for_a_while_sends_only_the_current_tier(fake, tmp_path):
     assert reminder_ids(last(run_script(['run', *at(due, 2)], fake, tmp_path))) == [('assign:101', 3)]
 
 
-def test_no_reminder_once_submitted_but_remind_when_status_is_unknown(fake, tmp_path):
+def test_no_reminder_once_the_school_says_submitted(fake, tmp_path):
     due = fake.assignments[0]['duedate']
     fake.quizzes.clear()
     fake.events = []  # submitted: the action event is gone from the timeline
+    fake.submitted.add(11)
     run_script(['run', *at(due, 100)], fake, tmp_path)
     assert last(run_script(['run', *at(due, 20)], fake, tmp_path))['reminders'] == []
+    checks = [f for f, _ in fake.calls if f == 'mod_assign_get_submission_status']
+    assert len(checks) == 1  # asked only when a tier was due
     fake.errors['core_calendar_get_action_events_by_timesort'] = 'wsfunctionnotavailable'
-    unknown = last(run_script(['run', *at(due, 2)], fake, tmp_path))
-    assert reminder_ids(unknown) == [('assign:101', 3)] and '如果已经交了' in unknown['summary']
+    assert last(run_script(['run', *at(due, 2)], fake, tmp_path))['reminders'] == []  # the seen submission is kept
+
+
+def test_gone_from_the_timeline_but_not_submitted_still_reminds(fake, tmp_path):
+    due = fake.assignments[0]['duedate']
+    fake.quizzes.clear()
+    fake.events = []  # e.g. completion "view": opening the page removes the event without a submission
+    run_script(['run', *at(due, 100)], fake, tmp_path)
+    result = last(run_script(['run', *at(due, 20)], fake, tmp_path))
+    assert reminder_ids(result) == [('assign:101', 24)] and '如果已经交了' not in result['summary']
+
+
+def test_remind_with_a_note_when_the_submission_cannot_be_read(fake, tmp_path):
+    due = fake.assignments[0]['duedate']
+    fake.quizzes.clear()
+    fake.events = []
+    fake.errors['mod_assign_get_submission_status'] = 'wsfunctionnotavailable'
+    run_script(['run', *at(due, 100)], fake, tmp_path)
+    unknown = last(run_script(['run', *at(due, 20)], fake, tmp_path))
+    assert reminder_ids(unknown) == [('assign:101', 24)] and '如果已经交了' in unknown['summary']
+    assert 'mod_assign_get_submission_status:wsfunctionnotavailable' in unknown['warnings']
+
+
+def test_a_finished_quiz_attempt_stops_its_reminders(fake, tmp_path):
+    close = fake.quizzes[0]['timeclose']
+    fake.events = []
+    run_script(['run', *at(close, 100)], fake, tmp_path)
+    fake.quiz_finished.add(21)
+    assert last(run_script(['run', *at(close, 20)], fake, tmp_path))['reminders'] == []
+
+
+def test_reminders_continue_from_the_last_good_read_while_moodle_fails(fake, tmp_path):
+    due = fake.assignments[0]['duedate']
+    fake.quizzes.clear()
+    fake.events = [fake.events[0]]
+    run_script(['run', *at(due, 100)], fake, tmp_path)
+    cut_off = run_script(['run', '--quiet', *at(due, 20)], fake, tmp_path, token='revoked_demo_token')
+    assert cut_off.returncode == 0 and '令牌已失效' in cut_off.stdout
+    assert 'Reading report' in cut_off.stdout and '读到的数据提醒' in cut_off.stdout
+    again = run_script(['run', '--quiet', *at(due, 19)], fake, tmp_path, token='revoked_demo_token')
+    assert again.stdout == '' and again.stderr == ''
+    late = run_script(['run', '--quiet', *at(due, 2)], fake, tmp_path, token='revoked_demo_token')
+    assert 'Reading report' in late.stdout and '令牌已失效' not in late.stdout  # error told once a day, tiers go on
+
+
+def test_a_temporary_problem_is_told_only_after_three_hours(fake, tmp_path):
+    now = int(time.time())
+    run_script(['run', '--now', str(now)], fake, tmp_path)
+    fake.html = '<html>Site maintenance</html>'
+    for hours in (1, 2):
+        quiet = run_script(['run', '--quiet', '--now', str(now + hours * 3600)], fake, tmp_path)
+        assert quiet.stdout == '' and quiet.returncode == 0
+    told = run_script(['run', '--quiet', '--now', str(now + 4 * 3600 + 1)], fake, tmp_path)
+    assert '无法识别' in told.stdout and '已持续约 3 小时' in told.stdout
+    fake.html = ''
+    assert '恢复' in run_script(['run', '--quiet', '--now', str(now + 5 * 3600)], fake, tmp_path).stdout
+
+
+def test_a_failed_print_does_not_lose_the_news(fake, tmp_path, monkeypatch, capsys):
+    run_script(['run'], fake, tmp_path)
+    before = (tmp_path / 'state.json').read_text(encoding='utf-8')
+    fake.assignments.append({'id': 12, 'cmid': 102, 'name': 'Essay draft', 'duedate': int(time.time()) + 9 * DAY, 'cutoffdate': 0})
+    module = watch_module()
+    for key, value in {'MOODLE_WATCH_HOME': str(tmp_path), 'MOODLE_SITE': fake.site, 'MOODLE_TOKEN': TOKEN}.items():
+        monkeypatch.setenv(key, value)
+
+    def broken_pipe(result, args):
+        raise BrokenPipeError
+
+    monkeypatch.setattr(module, 'emit', broken_pipe)
+    assert module.main(['run']) == 3
+    assert (tmp_path / 'state.json').read_text(encoding='utf-8') == before
+    assert 'internal' in capsys.readouterr().out and (tmp_path / 'moodle-watch-error.log').is_file()
+    again = last(run_script(['run'], fake, tmp_path))
+    assert [i['id'] for i in again['added']] == ['assign:102']
+
+
+def test_a_second_run_while_one_holds_the_lock_stays_silent(fake, tmp_path):
+    run_script(['run'], fake, tmp_path)
+    (tmp_path / 'state.json.lock').write_text('', encoding='utf-8')
+    fake.assignments.append({'id': 12, 'cmid': 102, 'name': 'Essay draft', 'duedate': int(time.time()) + 9 * DAY, 'cutoffdate': 0})
+    skipped = run_script(['run', '--quiet'], fake, tmp_path)
+    assert skipped.stdout == '' and skipped.returncode == 0
+    (tmp_path / 'state.json.lock').unlink()
+    assert 'Essay draft' in run_script(['run', '--quiet'], fake, tmp_path).stdout
+
+
+def test_owner_can_mark_an_item_done(fake, tmp_path):
+    due = fake.assignments[0]['duedate']
+    fake.quizzes.clear()
+    fake.events = [fake.events[0]]
+    run_script(['run', *at(due, 100)], fake, tmp_path)
+    assert last(run_script(['done', 'assign:101'], fake, tmp_path))['ok'] is True
+    assert last(run_script(['run', *at(due, 20)], fake, tmp_path))['reminders'] == []
+    run_script(['done', 'assign:101', '--undo'], fake, tmp_path)
+    assert reminder_ids(last(run_script(['run', *at(due, 2)], fake, tmp_path))) == [('assign:101', 3)]
+
+
+def test_empty_output_for_schedulers_that_need_a_silent_marker(fake, tmp_path):
+    run_script(['run'], fake, tmp_path)
+    quiet = run_script(['run', '--quiet', '--empty-output', 'NO_REPLY'], fake, tmp_path)
+    assert quiet.stdout.strip() == 'NO_REPLY' and quiet.stderr == ''
+
+
+def test_a_broken_state_file_falls_back_to_the_backup(fake, tmp_path):
+    run_script(['run'], fake, tmp_path)
+    run_script(['run'], fake, tmp_path)  # second save leaves a .bak
+    assert (tmp_path / 'state.json.bak').is_file()
+    (tmp_path / 'state.json').write_text('{"items": ', encoding='utf-8')
+    result = last(run_script(['run'], fake, tmp_path))
+    assert result['first_run'] is False and result['added'] == [] and 'state_from_backup' in result['warnings']
 
 
 def test_overdue_reminder_only_when_asked_and_still_to_do(fake, tmp_path):
