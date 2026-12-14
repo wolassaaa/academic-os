@@ -88,6 +88,9 @@ def test_written_kit_carries_the_wake_gate_and_schedules(tmp_path, agent):
     readme = (tmp_path / "kit" / "README.md").read_text(encoding="utf-8")
     assert "--mode brief" in readme and "study_block_checkin" in readme
     assert "systemd" in readme and "schtasks" in readme and "chmod 600" in readme and "icacls" in readme
+    # There is no release download yet: the token command is given for a source checkout first.
+    assert ".venv/Scripts/python.exe -m academic_os.cli --config config.json " + kit["token_command"] in readme
+    assert "AcademicOS.exe --cli" in readme
     expected = {"hermes": "hermes cron create", "openclaw": "openclaw automations add", "generic": "crontab"}[agent]
     assert expected in readme
     if agent == "openclaw":

@@ -56,6 +56,35 @@ def test_an_owner_title_is_not_renamed_by_sync(core):
     assert moodle(core, due='2026-12-22T15:59:00Z', evidence='v2', title='Lab report 3')['title'] == 'Lab 3 (group B)'
 
 
+def form_save(core, item, **changed):
+    """The workbench edit dialog (web/app.js editItem) sends every field on each save, changed or not."""
+    changes = {'title': item['title'], 'estimate_minutes': item.get('estimate_minutes'), 'priority': item['priority'],
+               'source_due_at': item['source_due_at'], 'status': item['status'], 'review_state': item['review_state'],
+               **changed}
+    return core.update_item(item['id'], changes, item['version'])
+
+
+def test_saving_the_edit_form_without_touching_title_or_date_leaves_them_to_the_school(core):
+    item = form_save(core, moodle(core, due='2026-12-22T15:59:00Z'), priority=4)
+    assert not item.get('owner_set')
+    synced = moodle(core, due='2026-12-19T15:59:00Z', evidence='v2', title='Lab report (revised)')
+    assert synced['title'] == 'Lab report (revised)' and synced['source_due_at'] == '2026-12-19T15:59:00+00:00'
+    assert synced['review_state'] == 'ready' and core.list_conflicts() == []
+
+
+def test_an_undated_item_saved_from_the_form_still_takes_the_schools_first_date(core):
+    form_save(core, moodle(core), estimate_minutes=90)
+    synced = moodle(core, due='2026-12-22T15:59:00Z', evidence='v2')
+    assert synced['source_due_at'] == '2026-12-22T15:59:00+00:00' and synced['review_state'] == 'ready'
+    assert core.list_conflicts() == []
+
+
+def test_a_title_or_date_changed_in_the_form_is_the_owners(core):
+    item = moodle(core, due='2026-12-22T15:59:00Z')
+    item = form_save(core, item, title='Lab 3 (group B)', source_due_at='2026-12-18T15:59:00Z')
+    assert item['owner_set'] == {'title': 'Lab 3 (group B)', 'source_due_at': '2026-12-18T15:59:00+00:00'}
+
+
 def test_an_open_date_conflict_is_not_settled_by_the_next_sync(core):
     manual = core.create_item({'title': 'Essay', 'course': 'DEMO1001', 'due_at': '2026-12-20T15:59:00Z'})
     first = core.ingest('moodle', [{'source_id': 'moodle:assign:9', 'course': 'DEMO1001', 'title': 'Essay',

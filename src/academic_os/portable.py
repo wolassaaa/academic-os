@@ -42,8 +42,17 @@ def prepare(config: Path):
     return core
 
 
-def existing_instance_url(config):
-    """Open only a locked instance that proves possession of its random nonce."""
+def _port(value):
+    return value if isinstance(value, int) and not isinstance(value, bool) and 1024 <= value <= 65535 else None
+
+
+def running_instance(config, timeout=.5):
+    """Actual ports of the backend that owns this data directory, from data/runtime.json.
+
+    Only a locked instance that proves possession of its random nonce counts; the desktop
+    launcher may run the workbench on a temporary port that config.json does not contain.
+    ``timeout`` bounds the nonce check against that port.
+    """
     import httpx
     try:
         settings = Settings.load(config)
@@ -53,14 +62,36 @@ def existing_instance_url(config):
         except RuntimeError:
             pass
         metadata = json.loads((settings.data_dir / 'runtime.json').read_text(encoding='utf-8'))
-        port, nonce = metadata['port'], metadata['nonce']
-        if not isinstance(port, int) or not 1024 <= port <= 65535 or not isinstance(nonce, str):
+        port, nonce = _port(metadata['port']), metadata['nonce']
+        if not port or not isinstance(nonce, str):
             return None
-        url = f'http://127.0.0.1:{port}'
-        response = httpx.get(url + '/api/v1/instance', headers={'X-AOS-Instance': nonce}, trust_env=False, timeout=.5)
-        return url if response.status_code == 200 and response.json() == {'ok': True} else None
-    except (OSError, ValueError, KeyError, httpx.HTTPError):
+        response = httpx.get(f'http://127.0.0.1:{port}/api/v1/instance', headers={'X-AOS-Instance': nonce}, trust_env=False, timeout=timeout)
+        if response.status_code != 200 or response.json() != {'ok': True}:
+            return None
+        return {'port': port, 'dashboard_port': _port(metadata.get('dashboard_port')), 'agent_gateway_port': _port(metadata.get('agent_gateway_port'))}
+    except (OSError, ValueError, KeyError, TypeError, httpx.HTTPError):
         return None
+
+
+def existing_instance_url(config):
+    """Open only a locked instance that proves possession of its random nonce."""
+    instance = running_instance(config)
+    return f"http://127.0.0.1:{instance['port']}" if instance else None
+
+
+def running_status(runtime, settings):
+    """Window status: both actual addresses, and any configured port that could not be used."""
+    ports = runtime.ports
+    workbench = f"工作台：http://127.0.0.1:{ports['port']}"
+    if ports['port'] != settings.port:
+        workbench += f"（端口 {settings.port} 被占用，仅本次改用）"
+    lines = [f"后台运行中 · {settings.mode}", workbench]
+    for attribute, name, path in (('dashboard_port', '只读看板', ''), ('agent_gateway_port', 'Agent 网关', '/mcp')):
+        if attribute in runtime.unavailable:
+            lines.append(f"{name}未启动：端口 {runtime.unavailable[attribute]} 被其他程序占用，远程访问暂时打不开。退出占用它的程序后，重新打开 AcademicOS.exe。")
+        elif ports.get(attribute):
+            lines.append(f"{name}：http://127.0.0.1:{ports[attribute]}{path}")
+    return "\n".join(lines)
 
 
 def launch_gui(config: Path):
@@ -73,7 +104,8 @@ def launch_gui(config: Path):
 
     root = tk.Tk()
     root.title("Academic OS 2.0")
-    root.geometry("510x330")
+    # Minimum size only: the window grows when the status lists both addresses or a taken port.
+    root.minsize(510, 330)
     root.resizable(False, False)
     root.configure(bg="#f5f4eb")
     frame = ttk.Frame(root, padding=26)
@@ -111,7 +143,7 @@ def launch_gui(config: Path):
         try:
             runtime.run(stop)
         except BaseException as exc:
-            errors.put(startup_error_message(exc, core.settings))
+            errors.put(exc)
             logging.error("Desktop runtime stopped: type=%s errno=%s winerror=%s port=%s", type(exc).__name__, getattr(exc, 'errno', None), getattr(exc, 'winerror', None), getattr(exc, 'aos_port', None))
 
     thread = threading.Thread(target=run, name="aos-desktop-runtime")
@@ -160,15 +192,20 @@ def launch_gui(config: Path):
         if closing and not thread.is_alive():
             root.destroy()
             return
-        if not errors.empty() and not reported:
+        # The runtime thread ending without the user closing the window is always a failure.
+        if not reported and not closing and (not errors.empty() or not thread.is_alive()):
             reported = True
-            status.set(errors.get())
+            error = None if errors.empty() else errors.get()
+            if opened:
+                status.set("后台已停止，工作台、同步和提醒都不再运行。请点“停止并退出”，再重新打开 AcademicOS.exe。原因记录在 data/desktop.log。")
+            else:
+                status.set(startup_error_message(error, core.settings) if error else "后台未能启动。请关闭此窗口后重新打开。")
             open_button.configure(state="disabled")
             reset_button.configure(state="disabled")
-        if not opened and not reported and not closing and len(runtime.servers) == 2 and all(server.started for server in runtime.servers):
-            url = f'http://127.0.0.1:{core.settings.port}'
+        if not opened and not reported and not closing and runtime.ready.is_set():
+            url = f"http://127.0.0.1:{runtime.ports['port']}"
             opened = True
-            status.set(f"后台运行中 · {core.settings.mode}\n{url}")
+            status.set(running_status(runtime, core.settings))
             open_button.configure(state="normal")
             reset_button.configure(state="normal")
             webbrowser.open(url)

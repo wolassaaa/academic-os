@@ -15,23 +15,27 @@ Commands
   done    mark an item as done yourself (``done assign:101``; ``--undo`` to take it back): no more reminders for it.
 
 Deadlines: assignment due dates, quiz close times, and timeline events of type due / close / closesubmission /
-closeassessment. "Opens" events are never deadlines. Each deadline type of an activity is its own item, so a
-workshop's assessment deadline is not hidden by its submission deadline. Items whose deadline is more than 30 days
-past are dropped quietly.
+closeassessment. "Opens" events and a grader's "due to be graded" events are never deadlines. A workshop's
+submission and assessment deadlines are separate items, so one does not hide the other. Other action events, such
+as a teacher's "expect completed on" date, are not deadlines of their own: they mark the activity as still to do and
+date it only when nothing else does. Items whose deadline is more than 30 days past are dropped quietly.
 
 Reminders (run --remind, default 72,24,3 hours; add 0 for one "past due, still to do" note): each item gets each
-tier at most once per due date, an extension starts the ladder again. Before a tier is sent for an item that is not
-in Moodle's "needs action" timeline, the school's own record is asked once (assignment submission status, finished
-quiz attempts); submitted means no reminder. When that cannot be read, the reminder still goes out with a note,
-because a missed deadline costs more than an extra message. After a computer was off, only the current tier is
-sent, never a burst of old ones. While Moodle cannot be read, reminders continue from the last good read, marked as
-such. ``done <id>`` stops reminders for an item whatever Moodle says. All of this lives in the state file.
+tier at most once per due date, also when it was hidden for a while; an extension starts the ladder again. Before a
+tier is sent for an item that is not in Moodle's "needs action" timeline, the school's own record is asked once
+(assignment submission status, finished quiz attempts); submitted means no reminder. Not submitted still reminds,
+with a note: Moodle also leaves out activities you marked complete or are not a student in. When the record cannot
+be read, the reminder goes out with a note too, because a missed deadline costs more than an extra message. After a
+computer was off, only the current tier is sent, never a burst of old ones. While Moodle cannot be read, reminders
+continue from the last good read, marked as such. ``done <id>`` stops reminders for an item whatever Moodle says.
+All of this lives in the state file.
 
 Output: the last line of check and run is one JSON object (except run --quiet). ``notify`` says whether there is
 something to tell the owner (a change, a reminder, a new error, or a recovery). The same error is told once per 24
-hours; a temporary one (school site unreachable) only after it has lasted 3 hours. ``run --quiet`` prints only the
-Chinese text to tell and nothing otherwise (or --empty-output, e.g. NO_REPLY), never writes to stderr, and exits 0
-for every known error: use it with schedulers that forward a script's output verbatim without a model (Hermes
+hours; a temporary one (school site unreachable or a maintenance page, in any mix) only after it has lasted 3 hours.
+``run --quiet`` prints only the Chinese text to tell and nothing otherwise (or --empty-output, e.g. NO_REPLY), never
+writes to stderr, and exits 0 for every known error, a settings mistake (no https site, bad utc_offset, broken
+config file) included: use it with schedulers that forward a script's output verbatim without a model (Hermes
 ``--no-agent`` jobs, OpenClaw command payloads, plain cron plus a mailer). Running the file with no arguments is
 the same as ``run --quiet``. An unexpected internal error prints one fixed line and exits 3; details go to
 moodle-watch-error.log next to the state file.
@@ -84,6 +88,9 @@ ERRORS = {
     'unreachable': '连不上学校的 Moodle，可能是网络或学校站点暂时不可用，稍后会再试。',
     'bad_response': '学校返回了无法识别的内容，可能是维护页或登录页。',
     'not_configured': '缺少 MOODLE_SITE 或 MOODLE_TOKEN。',
+    'bad_site': 'MOODLE_SITE 必须是完整的 https:// 学校站点地址，例如 https://school.example.edu',
+    'bad_offset': 'utc_offset 写成 +08:00 这样的格式',
+    'bad_config': '配置文件 config.json 不是有效的 JSON，请检查它的格式。',
 }
 # Temporary problems are told only after they have lasted this long; everything else is told at once.
 TRANSIENT = {'unreachable', 'bad_response'}
@@ -92,9 +99,12 @@ ERROR_REPEAT_SECONDS = 86400
 # "todo" is not compared: it flips when an item enters the timeline window or is submitted, neither is news.
 COMPARED = ('title', 'course', 'due', 'cutoff')
 # Only items read from the course APIs can "disappear"; timeline-only items leave the timeline when done or past.
-REMOVABLE = ('assign:', 'quiz:')
+COURSE_API_KEY = re.compile(r'(assign|quiz):\d+')
 OPEN_EVENTS = ('open',)  # open, opensubmission, openassessment: when something starts, never a deadline
+GRADER_EVENTS = {'gradingdue'}  # a teacher's or TA's grading date, not the owner's homework
 MAIN_EVENTS = {'', 'due', 'close'}  # these merge with the course-API item of the same activity
+OWN_EVENTS = {'closesubmission', 'closeassessment'}  # a second deadline of the same activity: its own item
+DEFAULT_OFFSET = '+08:00'
 WEEKDAYS = '一二三四五六日'
 STATE_VERSION = 2
 DEFAULT_TIERS = '72,24,3'
@@ -111,6 +121,14 @@ class MoodleError(RuntimeError):
         self.code, self.function = code, function
 
 
+class BadSetting(SystemExit):
+    """A setting the owner has to fix. login and check stop with the message; run tells it like any other error."""
+
+    def __init__(self, error):
+        super().__init__(ERRORS[error])  # SystemExit.code is the message printed when it ends login or check
+        self.error = error
+
+
 def home():
     return Path(os.environ.get('MOODLE_WATCH_HOME') or Path.home() / '.moodle-watch')
 
@@ -120,7 +138,7 @@ def check_site(site):
     loopback = parts.hostname in {'127.0.0.1', 'localhost', '::1'}
     if not parts.hostname or parts.username or parts.password or parts.query or parts.fragment or \
             not (parts.scheme == 'https' or (parts.scheme == 'http' and loopback)):
-        raise SystemExit('MOODLE_SITE 必须是完整的 https:// 学校站点地址，例如 https://school.example.edu')
+        raise BadSetting('bad_site')
     return site.rstrip('/')
 
 
@@ -128,17 +146,22 @@ def load_settings(config=None):
     path = Path(config).expanduser() if config else home() / 'config.json'
     data = {}
     if path.is_file():
-        data = json.loads(path.read_text(encoding='utf-8'))
+        try:
+            data = json.loads(path.read_text(encoding='utf-8'))
+        except ValueError:
+            raise BadSetting('bad_config') from None
+        if not isinstance(data, dict):
+            raise BadSetting('bad_config')
     site = os.environ.get('MOODLE_SITE') or data.get('site')
     token = os.environ.get('MOODLE_TOKEN') or data.get('token')
-    offset = os.environ.get('MOODLE_UTC_OFFSET') or data.get('utc_offset') or '+08:00'
+    offset = os.environ.get('MOODLE_UTC_OFFSET') or data.get('utc_offset') or DEFAULT_OFFSET
     return site, token, parse_offset(offset)
 
 
 def parse_offset(text):
     match = re.fullmatch(r'([+-])(\d{1,2}):?(\d{2})?', str(text).strip())
     if not match:
-        raise SystemExit('utc_offset 写成 +08:00 这样的格式')
+        raise BadSetting('bad_offset')
     sign = -1 if match.group(1) == '-' else 1
     return timezone(sign * timedelta(hours=int(match.group(2)), minutes=int(match.group(3) or 0)))
 
@@ -274,12 +297,13 @@ def collect(client, site, now, days):
     else:
         failed.add('timeline')
         warnings.append('timeline:truncated')
-    for e in events:
+    # Deadline events first: an activity's real date wins over its "expected completion" date.
+    for e in sorted(events, key=lambda e: str(e.get('eventtype') or '') not in MAIN_EVENTS | OWN_EVENTS):
         eventtype = str(e.get('eventtype') or '')
-        if eventtype.startswith(OPEN_EVENTS):
+        if eventtype.startswith(OPEN_EVENTS) or eventtype in GRADER_EVENTS:
             continue
         module, cmid = e.get('modulename') or 'event', cmid_from(e.get('url'))
-        key = f"event:{e['id']}" if not cmid else f'{module}:{cmid}' if eventtype in MAIN_EVENTS else f'{module}:{cmid}:{eventtype}'
+        key = f"event:{e['id']}" if not cmid else f'{module}:{cmid}:{eventtype}' if eventtype in OWN_EVENTS else f'{module}:{cmid}'
         known = items.get(key, {})
         course = e.get('course') or {}
         # The course APIs know the real title, course and due date; the timeline adds "still to do".
@@ -300,13 +324,18 @@ def aged(item, now_ts):
     return bool(item.get('due')) and item['due'] < now_ts - AGE_LIMIT_SECONDS
 
 
+def removable(key):
+    """An assignment or quiz read from the course APIs: the only kind of item that can be reported as gone."""
+    return bool(COURSE_API_KEY.fullmatch(key))
+
+
 def keep_unread(old, items, failed, failed_courses, now_ts):
     """Carry over what a failed part would have reported, so a hiccup is neither "gone" nor "new"."""
     for key, item in old.items():
         if key in items or aged(item, now_ts):
             continue
-        if (key.startswith(REMOVABLE) and item.get('course') in failed_courses) or \
-                ('quiz' in failed and key.startswith('quiz:')) or ('timeline' in failed and not key.startswith(REMOVABLE)):
+        if (removable(key) and item.get('course') in failed_courses) or \
+                ('quiz' in failed and removable(key) and key.startswith('quiz:')) or ('timeline' in failed and not removable(key)):
             items[key] = dict(item)
     if 'timeline' in failed:  # "still to do" is unknown: keep what the last good read said
         for key, item in items.items():
@@ -334,7 +363,7 @@ def describe(item, tz):
 def diff(old, new, enrolled, now_ts):
     """Added, changed and removed items. Only course-API items of a course you are enrolled in can be "removed"."""
     added = [new[k] for k in new if k not in old]
-    removed = [old[k] for k in old if k not in new and k.startswith(REMOVABLE) and old[k].get('course') in enrolled
+    removed = [old[k] for k in old if k not in new and removable(k) and old[k].get('course') in enrolled
                and not aged(old[k], now_ts)]
     changed = []
     for key in new.keys() & old.keys():
@@ -386,7 +415,10 @@ def reminders(items, state, now_ts, tiers, timeline_ok, baseline, client=None, w
     ``cached_at`` means Moodle could not be read now and ``items`` are from that time."""
     warnings = [] if warnings is None else warnings
     done, reminded = state.get('done') or {}, state.get('reminded') or {}
-    due_now, record = [], {}
+    # Kept while not aged, also for an item that is missing now: hidden for a while and back, it is not reminded twice.
+    record = {key: entry for key, entry in reminded.items() if isinstance(entry, dict)
+              and isinstance(entry.get('due'), (int, float)) and entry['due'] >= now_ts - AGE_LIMIT_SECONDS}
+    due_now = []
     for key, item in sorted(items.items(), key=lambda pair: (pair[1].get('due') or 0, pair[0])):
         due = item.get('due')
         if not due:
@@ -405,7 +437,7 @@ def reminders(items, state, now_ts, tiers, timeline_ok, baseline, client=None, w
             record[key]['tiers'] = sorted(set(sent) | {tier}, reverse=True)
             continue
         if cached_at:
-            basis = 'cached' if (item.get('todo') or key.startswith(REMOVABLE)) and not item.get('submitted') else None
+            basis = 'cached' if (item.get('todo') or removable(key)) and not item.get('submitted') else None
         elif item.get('todo') and timeline_ok:
             basis = 'known'
             item.pop('submitted', None)  # back in the timeline: reopened
@@ -415,9 +447,14 @@ def reminders(items, state, now_ts, tiers, timeline_ok, baseline, client=None, w
             status = school_status(client, item, warnings)
             if status == 'submitted':
                 item['submitted'] = True
-            # Not in a complete timeline and not an assignment or quiz: done (forum post, choice...).
-            basis = 'known' if status == 'open' else None if status == 'submitted' or (
-                status is None and timeline_ok and not key.startswith(REMOVABLE)) else 'unknown'
+            if status == 'open':
+                # Not submitted, but not in the "needs action" timeline either (at the last good read of it). Moodle
+                # leaves out an activity you marked complete or are not a student in (a TA), so say so.
+                basis = 'known' if item.get('todo') else 'absent'
+            elif status == 'submitted' or (status is None and timeline_ok and not removable(key)):
+                basis = None  # submitted, or not an assignment or quiz and not in a complete timeline: done
+            else:
+                basis = 'unknown'
         record[key]['tiers'] = sorted(set(sent) | {tier}, reverse=True)
         if basis:
             due_now.append(dict(item, tier=tier, hours=round(hours, 1), basis=basis, cached_at=cached_at))
@@ -436,6 +473,7 @@ def remaining(hours):
 
 def remind_line(item, tz):
     note = {'known': '', 'unknown': '（没能读到提交状态，如果已经交了请忽略）',
+            'absent': '（它已不在 Moodle 的“需要处理”时间线里，但没查到提交记录；如果已经完成或不用你交，请忽略）',
             'cached': f"（Moodle 暂时读不到，按 {when(item.get('cached_at'), tz)} 读到的数据提醒）"}[item['basis']]
     return f"提醒：{item.get('course') or '未知课程'} · {item['title']}：{when(item['due'], tz)} 截止，{remaining(item['hours'])}{note}"
 
@@ -564,16 +602,21 @@ class Lock:
 
 
 def run(args):
-    site, token, tz = load_settings(args.config)
     state_path = Path(args.state).expanduser() if args.state else home() / 'state.json'
+    try:
+        site, token, tz = load_settings(args.config)
+        problem = None
+    except BadSetting as bad:  # told like a Moodle error, so a --quiet scheduler still forwards what to fix
+        site = token = None
+        tz, problem = parse_offset(DEFAULT_OFFSET), bad.error
     with Lock(state_path, 2 * args.budget_seconds) as lock:
         if not lock.held:
             return emit({'ok': True, 'skipped': 'locked', 'changed': False, 'notify': False,
                          'summary': '另一次运行还没结束，这次跳过。'}, args)
-        return watch(args, site, token, tz, state_path)
+        return watch(args, site, token, tz, state_path, problem)
 
 
-def watch(args, site, token, tz, state_path):
+def watch(args, site, token, tz, state_path, problem=None):
     now = datetime.fromtimestamp(args.now, timezone.utc) if args.now is not None else datetime.now(timezone.utc)
     tiers = parse_tiers(args.remind)
     warnings = []
@@ -581,11 +624,17 @@ def watch(args, site, token, tz, state_path):
     days = max(args.days, -(-max(tiers or [0]) // 24))  # the timeline must cover the widest reminder tier
     client = None
     try:
+        if problem:
+            raise MoodleError(problem)
         if not site:
             raise MoodleError('not_configured')
-        client = Moodle(check_site(site), token, budget=args.budget_seconds)
         try:
-            items, read_warnings, failed, failed_courses, enrolled = collect(client, check_site(site), now, days)
+            site = check_site(site)
+        except BadSetting as bad:
+            raise MoodleError(bad.error) from None
+        client = Moodle(site, token, budget=args.budget_seconds)
+        try:
+            items, read_warnings, failed, failed_courses, enrolled = collect(client, site, now, days)
         except (KeyError, TypeError, AttributeError, ValueError):
             raise MoodleError('bad_response') from None
     except MoodleError as error:
@@ -618,7 +667,8 @@ def failure(error, state, state_path, now, tiers, tz, args):
     """A failed read keeps the previous items and keeps reminding from them; errors are told without spamming."""
     message = ERRORS.get(error.code, f'Moodle 返回错误 {error.code}。')
     last = state.get('last_error') or {}
-    same = last.get('code') == error.code
+    # One outage often alternates between "unreachable" and a maintenance page: that is still one problem.
+    same = last.get('code') == error.code or (last.get('code') in TRANSIENT and error.code in TRANSIENT)
     since = last.get('since', int(now.timestamp())) if same else int(now.timestamp())
     notified = last.get('notified_at') if same else None
     due_to_tell = now.timestamp() - since >= TRANSIENT_GRACE_SECONDS if error.code in TRANSIENT else True

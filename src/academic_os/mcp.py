@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import quote, urlsplit
 
 import httpx
 from mcp.server.fastmcp import FastMCP
@@ -146,16 +146,11 @@ def build_server(proxy, allow_confirm=False, **settings):
         return proxy.request('GET', f'/kpi?days={int(days)}')
 
     @server.tool()
-    def replay_report(from_date: str, to_date: str) -> dict:
-        """Read-only semester replay between two local dates (YYYY-MM-DD, inclusive): every formal deadline with when
-        Academic OS first saw it and the lead time, missed-deadline candidates (R1), Moodle coverage (R2), mail candidate
-        precision (R4) and a weekly planner replay (R5). Parts without data say not_measured and why."""
-        return proxy.request('GET', '/replay?' + urlencode({'from': from_date, 'to': to_date}))
-
-    @server.tool()
     def morning_brief() -> dict:
-        """The 08:30 brief in one call: today's study blocks, deadlines within 72 h, yesterday's blocks without a
-        check-in, mail waiting for review and one health line. 'text' is ready to send; it is short on a quiet day."""
+        """The 08:30 brief in one call: today's study blocks, deadlines within 72 h, work past due and not submitted
+        (up to local day 3), yesterday's blocks without a check-in, mail waiting for review and one health line.
+        'text' is ready to send; it is short on a quiet day. When a source has never synced or its latest read failed
+        or is out of date, the health line says so: an empty list then does not mean there is no homework."""
         return proxy.request('GET', '/brief/morning')
 
     @server.tool()
@@ -201,11 +196,6 @@ def build_server(proxy, allow_confirm=False, **settings):
     def calendar_events() -> list | dict:
         """Read cached external calendar events for availability and review."""
         return proxy.request('GET', '/calendar-events')
-
-    @server.tool()
-    def model_spec() -> dict:
-        """Read the reserved model contract. Model analysis is disabled."""
-        return proxy.request('GET', '/model/spec')
 
     @server.tool()
     def list_mail(limit: int = 100, offset: int = 0, query: str = '') -> list | dict:
@@ -324,7 +314,10 @@ def main(argv=None):
     base_url = args.base_url
     if not base_url:
         from .config import Settings
-        port = Settings.load(args.config).port if args.config.exists() else 8765
+        from .portable import running_instance
+        # The desktop launcher may run on a temporary port recorded only in data/runtime.json.
+        instance = running_instance(args.config) if args.config.exists() else None
+        port = instance['port'] if instance else Settings.load(args.config).port if args.config.exists() else 8765
         base_url = f'http://127.0.0.1:{port}'
     if args.http_port:
         import uvicorn

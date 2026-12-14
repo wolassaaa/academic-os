@@ -210,23 +210,35 @@ globalThis.AcademicBoardStart=async function(provided){
       tabs.hidden=inHistory;historyControls.hidden=!inHistory;historySelect.value=state.history||'all';
       historySummary.textContent=count+' 项 · 保留原事项、截止与来源记录。重新打开只修改个人状态。';
       poolList.replaceChildren(...all.map(inHistory?historyRow:taskRow));
-      if(!all.length)poolList.append(empty(inHistory?'暂无符合条件的历史事项':partition.active.length?'没有符合条件的任务':'还没有待办',inHistory?'可调整历史状态、课程或截止日期筛选；事项不会因关闭而删除。':partition.active.length?'试试其他课程、关键词或安排状态。':'正式事项中暂无待完成任务。'));
+      if(!all.length&&!inHistory&&noSource())poolList.append(connectMoodle());
+      else if(!all.length)poolList.append(empty(inHistory?'暂无符合条件的历史事项':partition.active.length?'没有符合条件的任务':'还没有待办',inHistory?'可调整历史状态、课程或截止日期筛选；事项不会因关闭而删除。':partition.active.length?'试试其他课程、关键词或安排状态。':'正式事项中暂无待完成任务。'));
     }else{
       const show=state.expanded?important:important.slice(0,initial);cards.setAttribute('aria-label','本周重点卡片');cards.replaceChildren(...show.map(card));
-      if(!important.length)cards.append(empty(partition.active.length?'这里暂时没有紧急事项':'还没有待办',partition.active.length?'其余任务仍在下方待办池，不会被隐藏。':'正式事项中暂无待完成任务。'));
+      if(!important.length)cards.append(noSource()?connectMoodle():empty(partition.active.length?'这里暂时没有紧急事项':'还没有待办',partition.active.length?'其余任务仍在下方待办池，不会被隐藏。':'正式事项中暂无待完成任务。'));
       const heading=document.querySelector('section[aria-label="本周重点"] h2');heading.replaceChildren(hasRange?'所选时段 ':'本周重点 ',el('span','section-title-count',important.length));
       expand.hidden=important.length<=initial;expand.textContent=state.expanded?'收起重点 · 显示前 '+initial+' 项':'展开其余 '+(important.length-initial)+' 项 · 共 '+important.length+' 项';expand.setAttribute('aria-expanded',String(state.expanded));
-      const h=pool.querySelector('h2');h.replaceChildren('待办池 ',el('span','section-title-count',rest.length));poolList.replaceChildren(...rest.map(taskRow));if(!rest.length)poolList.append(empty(partition.active.length?'暂无其他待办':'还没有待办',partition.active.length?'可调整筛选查看其他任务。':'正式事项中暂无待完成任务。'));renderStream(rest);
+      const h=pool.querySelector('h2');h.replaceChildren('待办池 ',el('span','section-title-count',rest.length));poolList.replaceChildren(...rest.map(taskRow));if(!rest.length)poolList.append(empty(partition.active.length?'暂无其他待办':'还没有待办',partition.active.length?'可调整筛选查看其他任务。':noSource()?'连上 Moodle、完成第一次同步后，作业会出现在这里。':'正式事项中暂无待完成任务。'));renderStream(rest);
     }
     tabButtons.forEach(b=>{b.classList.toggle('selected',b.dataset.view===state.pool);b.setAttribute('aria-pressed',String(b.dataset.view===state.pool));});updateNavigation();renderUrgency();globalThis.AcademicMotion?.render(document.querySelector('main'),{positions});interactions?.refresh();
   }
   function empty(title,subtitle){return el('div','empty-state',el('h2','',title),el('p','',subtitle));}
+  // Nothing has ever synced: an empty board means "not connected", not "nothing due this week".
+  function noSource(){return !partition.active.length&&M.sourceCoverage(snapshot.health)==='none';}
+  function connectMoodle(){
+    const remote=snapshot.remote||snapshot.remoteFull;
+    const box=empty('还没连接 Moodle','还没有任何来源同步成功过，这里空着不代表本周没有作业。'+(remote?'请在运行 Academic OS 的电脑上连接学校 Moodle。':'已经连上的话，等第一次同步完成；一直这样请到“账号与同步”看出错原因。'));
+    if(!remote){const a=el('a','button primary','去连接 Moodle');a.href='/?page=config';box.append(a);}
+    return box;
+  }
   const urgency=el('div','focus-urgency');urgency.setAttribute('role','status');dates.after(urgency);
   function renderUrgency(){const overdue=partition.active.filter(i=>M.due(i.source_due_at,now).state==='overdue');urgency.hidden=!!state.history||!overdue.length;urgency.replaceChildren(link(overdue.length+' 项已逾期 · 查看全部待办','tasks.html','button quiet'));urgency.querySelector('a').href='tasks.html';}
   render();renderUrgency();
+  let detailShown=false;
   function renderDetail(){
     if(!isDetail)return;
     const id=params.get('item')||null,item=decisions.item(id),panel=document.querySelector('.detail-panel');
+    // A background refresh redraws the panel; it only takes focus back if the owner was in it.
+    const active=document.activeElement,first=!detailShown,takeFocus=first||!active||active===document.body||panel.contains(active);detailShown=true;
     document.querySelector('main.dashboard').inert=true;
     if(!item){panel.replaceChildren(link('返回本周','index.html','button'),empty('找不到这条任务','它可能已被移除，或不属于正式事项。'));}
     else if(item.preview_trashed){panel.replaceChildren(link('返回本周','index.html','button'),el('div','detail-section',el('span','pill amber','已在回收站 · 预览'),el('h1','',item.title),el('p','muted small','截止、邮件关联和安排保留。')),button('恢复这条任务','button primary',()=>interactions?.restore(item.id)));}
@@ -242,7 +254,7 @@ globalThis.AcademicBoardStart=async function(provided){
       if(subProgress){const bar=subProgress.querySelector('[role="progressbar"]');bar.setAttribute('aria-label','小任务完成进度');bar.setAttribute('aria-valuetext',done+' / '+total+' 个小任务已完成');}
       panel.replaceChildren(el('div','detail-head',el('span','pill',M.courseName(item)),close),el('div','detail-hero '+courseColor(item),el('div','eyebrow',M.courseName(item)),el('h1','',item.title),ring(item)),facts,...[followup(item),blockList(item),subProgress].filter(Boolean),subs,evidence(item),el('section','detail-section',el('h2','','关联信息'),link('查看信息来源','sources.html','detail-link',item,'arrow'),workbench(item)),el('div','detail-actions',unavailable('查看安排','button primary','week'),completionButton(item,closed.has(item.status)?'已关闭':'标记完成'),...(closed.has(item.status)?[reopenButton(item)]:[]),focusButton(item),...(snapshot.focusPrefs?.choices[item.id]?[focusButton(item,true)]:[])));
       globalThis.AcademicMotion?.progress(panel);globalThis.AcademicMotion?.panel(panel);
-      close.focus();
+      if(takeFocus)close.focus({preventScroll:!first});
     }
   }
   renderDetail();

@@ -124,6 +124,63 @@ def test_desktop_controls_reset_password_and_gracefully_stop(tmp_path, monkeypat
         assert db.execute("SELECT 1 FROM locks WHERE name='active-worker'").fetchone() is None
 
 
+def free_ports(count):
+    ports = []
+    while len(ports) < count:
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        if port not in ports:
+            ports.append(port)
+    return ports
+
+
+def run_window(tmp_path, scenario):
+    """The real desktop window, hidden, in its own process (see tests/desktop_window_probe.py)."""
+    import os
+    pytest.importorskip("tkinter")
+    root = Path(__file__).resolve().parents[1]
+    result = tmp_path / "window.json"
+    env = {**os.environ, "PYTHONPATH": str(root / "src")}
+    completed = subprocess.run([sys.executable, str(root / "tests" / "desktop_window_probe.py"), str(tmp_path / "config.json"), scenario, str(result)],
+                               env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90)
+    assert completed.returncode == 0 and result.exists(), completed.stderr[-2000:]
+    return json.loads(result.read_text(encoding="utf-8"))
+
+
+def test_window_reports_a_dead_backend_instead_of_running(tmp_path):
+    port, dashboard_port = free_ports(2)
+    Settings(data_dir=tmp_path / "data", port=port, dashboard_port=dashboard_port).save(tmp_path / "config.json")
+    window = run_window(tmp_path, "die")
+    statuses = window["statuses"]
+    running = [s for s in statuses if s.startswith("后台运行中")]
+    assert running, statuses
+    assert f"http://127.0.0.1:{port}" in running[0] and f"http://127.0.0.1:{dashboard_port}" in running[0]
+    shown = [s for s in statuses if not s.startswith("正在安全停止")]
+    assert "已停止" in shown[-1] and "重新打开" in shown[-1], statuses
+    assert window["code"] == 1
+
+
+def test_window_keeps_a_taken_read_only_port_and_says_so(tmp_path):
+    port, dashboard_port = free_ports(2)
+    config = tmp_path / "config.json"
+    Settings(data_dir=tmp_path / "data", port=port, dashboard_port=dashboard_port).save(config)
+    before = config.read_text(encoding="utf-8")
+    with socket.socket() as management, socket.socket() as dashboard:
+        management.bind(("127.0.0.1", port))
+        dashboard.bind(("127.0.0.1", dashboard_port))
+        window = run_window(tmp_path, "wait")
+    running = [s for s in window["statuses"] if s.startswith("后台运行中")]
+    assert running, window["statuses"]
+    actual = window["runtime"]["port"]
+    assert actual != port and f"http://127.0.0.1:{actual}" in running[0]
+    assert str(port) in running[0]  # says the configured workbench port was taken
+    assert window["runtime"]["dashboard_port"] is None
+    assert str(dashboard_port) in running[0] and "只读看板未启动" in running[0]
+    assert config.read_text(encoding="utf-8") == before
+    assert window["code"] == 0
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows packaging script")
 def test_rebuild_refuses_to_overwrite_existing_user_data():
     shell = shutil.which("pwsh") or shutil.which("powershell")

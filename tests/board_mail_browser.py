@@ -194,6 +194,12 @@ with tempfile.TemporaryDirectory(prefix="board-mail-") as temp:
                 page.get_by_role("button", name="刷新", exact=True).click()
                 expect(page.locator("main")).to_be_hidden()
                 expect(page.locator(".mail-card")).to_have_count(0)
+                # This page had a session, so it expired; the login link comes back here.
+                expect(page.locator(".mail-status-text")).to_contain_text("登录已过期")
+                assert page.locator(".mail-login").get_attribute("href").startswith("/?next=%2Fboard%2Fmail.html")
+                page.reload()
+                expect(page.locator(".mail-status-text")).to_contain_text("请先登录")
+                page.unroute("**/api/v1/session")
                 violations.extend(page.evaluate("violations"))
                 context.close()
             remote = servers[1][2]

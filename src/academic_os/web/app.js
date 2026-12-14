@@ -32,11 +32,14 @@ function time(value, options = {}) {
   return date.toLocaleString('zh-CN',{timeZone:state.data.config?.timezone || undefined,month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false,...options});
 }
 function day(value) { return new Intl.DateTimeFormat('en-CA',{timeZone:state.data.config?.timezone || undefined,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(value)); }
-function localInput(value) {
-  if (!value) return '';
-  const date = new Date(value); return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16);
+// datetime-local boxes use the configured zone, the same one every list and table shows; not the browser's.
+const configZone = () => state.data.config?.timezone || undefined;
+const zoneLabel = () => configZone() ? configZone()+' 时间' : '浏览器本地时区';
+function localInput(value) { return value ? AcademicZonedTime.toInput(value, configZone()) : ''; }
+function isoInput(value) {
+  try { return AcademicZonedTime.fromInput(value, configZone()); }
+  catch (error) { throw new Error(error.code==='gap' ? '这个时间因夏令时调整并不存在，请换一个时间。' : '日期时间格式不正确。'); }
 }
-function isoInput(value) { return value ? new Date(value).toISOString() : null; }
 function toast(text, error = false) {
   const node = el('div',{class:'toast'+(error?' error':''),role:error?'alert':'status'},text);
   const messages=document.getElementById('messages');
@@ -78,10 +81,11 @@ async function refresh(silent = false, force = false) {
       data.conflictItems=await Promise.all(missing.map(id=>api('/items/'+encodeURIComponent(id))));
     }
     state.data=data; state.offline=false; state.lastUpdated=new Date();
-    if(force || (!dialog.open && !['INPUT','SELECT','TEXTAREA'].includes(document.activeElement?.tagName))) renderPage();
+    // A timed refresh never wipes what the owner typed but has not saved (state.unsaved) or is typing.
+    if(force || (!dialog.open && !['INPUT','SELECT','TEXTAREA'].includes(document.activeElement?.tagName) && !(silent && state.unsaved))) renderPage();
   } catch(error) {
     state.offline=true;
-    if(state.session.authenticated) { renderPage(); if(!silent) toast(error.message,true); }
+    if(state.session.authenticated) { if(!(silent && state.unsaved)) renderPage(); if(!silent) toast(error.message,true); }
   } finally { state.loading=false; updateConnection(); if(state.page==='sources'&&loadedPage!=='sources')refresh(true,true); }
 }
 async function mutate(path, method, body, keyed, message) {
@@ -93,8 +97,9 @@ async function mutate(path, method, body, keyed, message) {
   return result;
 }
 function nextPage(){
+  // Only a board page on this origin, with a plain query (the board's own links: board-model.js loginHref).
   const next=new URLSearchParams(location.search).get('next');
-  return next&&/^\/board\/[a-z-]+\.html$/.test(next)?next:null;
+  return next&&/^\/board\/[a-z-]+\.html(\?[\w%=&.*~+-]*)?$/.test(next)?next:null;
 }
 function entryPage(){
   const query=new URLSearchParams(location.search),page=query.get('page');
@@ -135,11 +140,15 @@ function renderPage() {
   const nav=navs.find(n=>n[0]===state.page);
   document.getElementById('breadcrumb').textContent=nav[1];
   for(const [id] of navs) { const button=document.querySelector('.nav-'+id); if(button){button.classList.toggle('active',id===state.page);button.setAttribute('aria-current',id===state.page?'page':'false');} }
+  // Re-rendering the same page keeps the sections the owner opened.
+  const opened=state.renderedPage===state.page?new Set([...main.querySelectorAll('details[open]>summary')].map(s=>s.textContent)):new Set();
+  state.renderedPage=state.page;state.unsaved=false;
   main.replaceChildren(heading());
   if(state.offline)main.append(el('div',{class:'banner error',role:'alert'},'连接中断。显示的是 '+(state.lastUpdated?time(state.lastUpdated):'尚未加载')+' 的数据；写入操作已暂停。点击“刷新”恢复连接。'));
   if(!state.data.dashboard){main.append(empty('尚未取得工作台数据','服务连接恢复后，请点击刷新。'));updateConnection();return;}
   const renders={overview:overview,items:itemsPage,mail:mailPage,plans:plansPage,notices:noticesPage,sources:sourcesPage,config:configPage,tags:tagsPage};
   main.append(renders[state.page]());
+  for(const summary of main.querySelectorAll('details>summary'))if(opened.has(summary.textContent))summary.parentElement.open=true;
   main.append(el('footer',{class:'page-foot'},'每 30 秒自动刷新 · 时区 '+(state.data.config?.timezone||'跟随浏览器')));
   updateConnection();
 }
@@ -186,7 +195,7 @@ function renderItems() {
   const container=document.getElementById('item-table');if(!container)return;
   const ignored=state.itemView==='mail_ignored',pending=state.itemView==='mail_pending'||ignored;
   const items=(ignored?state.data.mailIgnored||[]:pending?state.data.mailCandidates||[]:state.data.items).filter(i=>(!state.focusItemId||i.id===state.focusItemId)&&(state.categoryFilter==='all'||(i.classification?.category||'unidentified')===state.categoryFilter)&&(state.courseFilter==='all'||(i.classification?.course_key||'unidentified')===state.courseFilter)&&state.tagFilter.every(id=>(i.tags||[]).some(t=>t.id===id))&&(state.status==='all'||state.status==='active'&&!closedStatuses.has(i.status)||i.status===state.status)&&(!state.filter||`${i.title} ${i.course}`.toLocaleLowerCase().includes(state.filter.toLocaleLowerCase())));
-  if(!items.length){container.replaceChildren(empty(state.filter?'没有匹配的事项':'暂无事项','你可以新建事项，或在“来源与日历”中请求同步。'));return;}
+  if(!items.length){container.replaceChildren(empty(state.filter?'没有匹配的事项':'暂无事项','你可以新建事项，或在“运行记录”中请求同步。'));return;}
   const table=el('table',{},el('thead',{},el('tr',{},['事项 / 课程','来源截止','学习安排','用时 / 优先级','状态','操作'].map(t=>el('th',{scope:'col'},t)))),el('tbody',{},items.map(i=>el('tr',{},el('td',{class:'title-cell'},btn(i.title,()=>pending?reviewCandidate(i):editItem(i.id),'text-button'),pending&&i.mail_reason?el('div',{class:'row-meta mail-reason-line'},'为什么进来：'+i.mail_reason.summary+' · 建议：'+(i.mail_reason.suggestion?.text||'逐条核对')):null,el('div',{class:'row-meta'},i.classification?.course||i.course||'课程待识别',' · ',badge(label(i.review_state),i.review_state==='ready'?'neutral':'warn'),isMailTodo(i)?badge('邮件待办'):null,...(i.tags||[]).map(t=>el('span',{class:'badge neutral',title:tagLabel(t)},(t.origin==='auto'?'自动 · ':'')+t.name+(t.archived?'（已归档）':''))))),el('td',{},i.source_due_at?time(i.source_due_at):'待公布'),el('td',{},i.scheduled_start?time(i.scheduled_start):'尚未安排',i.calendar_deleted?el('div',{class:'row-meta'},'日历中已删除'):null),el('td',{},i.estimate_minutes?`${i.estimate_minutes} 分钟`:'待估计',el('div',{class:'row-meta'},'优先级 '+i.priority+' / 5')),el('td',{},badge(label(i.status),closedStatuses.has(i.status)?'neutral':'')),el('td',{},el('div',{class:'actions'},btn('分类依据',()=>classificationDialog(i),'small'),...(pending?[btn('核对邮件',()=>reviewCandidate(i),'primary small',state.offline)]:[...mailLinks(i),btn('标签',()=>itemTagsDialog(i),'small',state.offline),btn('编辑',()=>editItem(i.id),'small',state.offline),btn('安排',()=>scheduleItem(i.id),'small',state.offline||closedStatuses.has(i.status))])))))));
   container.replaceChildren(el('div',{class:'table-wrap'},table));
 }
@@ -207,12 +216,12 @@ function editItem(id) {
   const kind=selectField('类型',['task','assignment','quiz','exam','event'].map(v=>[v,label(v)]),item?.kind||'task',{disabled:!!item});
   const estimate=inputField('预计用时（分钟）','number',item?.estimate_minutes,{min:1,max:10080,step:1});
   const priority=selectField('优先级（5 最高）',[0,1,2,3,4,5].map(v=>[String(v),String(v)]),String(item?.priority??2));
-  const due=inputField('来源截止 · 输入使用浏览器本地时区','datetime-local',localInput(item?.source_due_at));
+  const due=inputField('来源截止 · '+zoneLabel(),'datetime-local',localInput(item?.source_due_at));
   const status=selectField('事项状态',['pending','in_progress','submitted','completed','cancelled','unknown'].map(v=>[v,label(v)]),item?.status||'pending');
   const review=selectField('人工核对状态',['ready','needs_date','needs_analysis','conflict'].map(v=>[v,label(v)]),item?.review_state||'needs_date');
   const form=el('form',{},el('div',{class:'field-grid'},title.node,course.node,kind.node,estimate.node,priority.node,due.node,item?status.node:null,item?review.node:null),el('p',{class:'subtitle section-gap'},'保存截止时间不会移动学习安排。安排时间需要创建草稿并单独确认。'),el('div',{class:'form-actions'},btn('取消',()=>dialog.close()),el('button',{type:'submit',class:'primary',disabled:state.offline},'保存事项')));
   form.addEventListener('submit',async e=>{e.preventDefault();const save=form.querySelector('[type=submit]');save.disabled=true;try{
-    if(item)await mutate('/items/'+id,'PATCH',{expected_version:item.version,changes:{title:title.input.value.trim(),estimate_minutes:estimate.input.value?Number(estimate.input.value):null,priority:Number(priority.input.value),source_due_at:isoInput(due.input.value),status:status.input.value,review_state:review.input.value}},false,'事项已保存');
+    if(item)await mutate('/items/'+id,'PATCH',{expected_version:item.version,changes:{title:title.input.value.trim(),estimate_minutes:estimate.input.value?Number(estimate.input.value):null,priority:Number(priority.input.value),source_due_at:due.input.value===localInput(item.source_due_at)?item.source_due_at:isoInput(due.input.value),status:status.input.value,review_state:review.input.value}},false,'事项已保存');
     else await mutate('/items','POST',{title:title.input.value.trim(),course:course.input.value.trim(),kind:kind.input.value,estimate_minutes:estimate.input.value?Number(estimate.input.value):null,priority:Number(priority.input.value),due_at:isoInput(due.input.value)},true,'事项已创建');
     dialog.close();
   }catch(error){formError(form,error);}finally{save.disabled=state.offline;}});
@@ -221,8 +230,8 @@ function editItem(id) {
 }
 function scheduleItem(id) {
   const item=state.data.items.find(i=>i.id===id);
-  const start=inputField('开始时间 · 浏览器本地时区','datetime-local',localInput(item.scheduled_start),{required:true});
-  const end=inputField('结束时间 · 浏览器本地时区','datetime-local',localInput(item.scheduled_end),{required:true});
+  const start=inputField('开始时间 · '+zoneLabel(),'datetime-local',localInput(item.scheduled_start),{required:true});
+  const end=inputField('结束时间 · '+zoneLabel(),'datetime-local',localInput(item.scheduled_end),{required:true});
   const form=el('form',{},el('p',{class:'subtitle'},item.title+' · 来源截止 '+(item.source_due_at?time(item.source_due_at):'待公布')),el('div',{class:'field-grid section-gap'},start.node,end.node),el('p',{class:'subtitle section-gap'},'这会创建新的安排草稿。请在“计划草稿”核对后确认生效。'),el('div',{class:'form-actions'},btn('取消',()=>dialog.close()),el('button',{type:'submit',class:'primary'},'创建安排草稿')));
   form.addEventListener('submit',async e=>{e.preventDefault();const button=form.querySelector('[type=submit]');button.disabled=true;try{const a=isoInput(start.input.value),b=isoInput(end.input.value);if(b<=a)throw new Error('结束时间必须晚于开始时间。');await mutate('/drafts','POST',{changes:[{item_id:id,expected_version:item.version,start:a,end:b}]},true,'安排草稿已创建，请核对后确认');dialog.close();navigate('plans');}catch(error){formError(form,error);}finally{button.disabled=false;}});
   openDialog('调整学习安排',form);
@@ -330,7 +339,7 @@ function candidateCard(item,reload,current) {
   let title,due,estimate,priority;
   if(status==='pending') {
     title=inputField('候选标题','text',item.title,{required:true,maxlength:500});
-    due=inputField('核对截止时间 · 浏览器本地时区（未知留空）','datetime-local',localInput(item.source_due_at));
+    due=inputField('核对截止时间 · '+zoneLabel()+'（未知留空）','datetime-local',localInput(item.source_due_at));
     estimate=inputField('预计用时（分钟）','number',item.estimate_minutes,{min:1,max:10080,step:1});
     priority=selectField('优先级（5 最高）',[0,1,2,3,4,5].map(v=>[String(v),String(v)]),String(item.priority));
     card.append(el('div',{class:'field-grid section-gap'},title.node,due.node,estimate.node,priority.node));
@@ -424,8 +433,8 @@ function plansPage() {
   for(const draft of state.data.drafts) {
     const form=el('form'),body=el('div',{class:'panel-body'}),fields=[];
     for(const change of draft.changes) {
-      const start=inputField('开始 · 浏览器本地时区','datetime-local',localInput(change.start),{required:true,disabled:draft.state!=='draft'});
-      const end=inputField('结束 · 浏览器本地时区','datetime-local',localInput(change.end),{required:true,disabled:draft.state!=='draft'});
+      const start=inputField('开始 · '+zoneLabel(),'datetime-local',localInput(change.start),{required:true,disabled:draft.state!=='draft'});
+      const end=inputField('结束 · '+zoneLabel(),'datetime-local',localInput(change.end),{required:true,disabled:draft.state!=='draft'});
       const current=state.data.items.find(i=>i.id===change.item_id);
       body.append(el('div',{class:'draft-change'},el('div',{class:'row-title'},itemTitle(change.item_id)),start.node,end.node,el('div',{class:'field'},'来源截止',el('span',{},current?.source_due_at?time(current.source_due_at):'待公布'),el('span',{},'草稿版本 '+change.expected_version+' · 当前版本 '+(current?.version||'—')))));
       fields.push({change,start:start.input,end:end.input});
@@ -512,7 +521,8 @@ function configPage() {
   const step=(number,done,node)=>{node.classList.add('step');node.classList.toggle('done',done);node.dataset.step=number;return node;};
   const mailReady=connections.google_accounts.length>0||(connections.imap_accounts||[]).some(a=>a.password_set);
   const status=done=>badge(done?'已连接':'未连接',done?'':'neutral');
-  return el('div',{class:'stack'},
+  // Typed but not saved (for example another school's Moodle address): timed refreshes leave this page alone.
+  return el('div',{class:'stack',oninput:()=>{state.unsaved=true;}},
     step(1,!!moodle.enabled,panel('Moodle 学校账号','课程、作业、测验、截止日期和提交状态，只读取，不提交',school,status(moodle.enabled))),
     step(2,mailReady,panel('Google 账号与日历','课程邮件和空闲时间，可以以后再连',google,status(mailReady))),
     step(3,false,panel('打开看板','平时只用看这一页',el('div',{class:'panel-body stack'},el('p',{class:'subtitle'},moodle.enabled?'作业、截止日期和学习安排都在看板里。':'连上学校后，同步到的作业和截止日期会出现在看板里。'),el('a',{href:'/board/',class:'button-link'+(moodle.enabled?' primary':'')},'去看板')))),
@@ -593,7 +603,7 @@ function loginScreen() {
       waiting?null:el('p',{class:'login-caption'},setup?'下一步：连接学校 Moodle。':'忘记密码：点 Academic OS 小窗口里的“忘记密码 / 重置”，或在运行它的电脑上执行 reset-password。'))));
 }
 async function logout() {try{await api('/logout','POST');state.session.authenticated=false;state.data={};dialog.close();loginScreen();toast('已退出登录');}catch(error){toast(error.message,true);}}
-async function boot() {try{state.session=await api('/session');if(state.session.authenticated){if(await openBoardWhenReady())return;state.page=entryPage();shell();await refresh();}else loginScreen();}catch(error){app.replaceChildren(el('div',{class:'boot'},'Academic OS',el('span',{},error.message),btn('重新连接',boot,'primary section-gap')));}}
+async function boot() {try{state.session=await api('/session');if(state.session.authenticated){const next=nextPage();if(next){location.replace(next);return;}if(await openBoardWhenReady())return;state.page=entryPage();shell();await refresh();}else loginScreen();}catch(error){app.replaceChildren(el('div',{class:'boot'},'Academic OS',el('span',{},error.message),btn('重新连接',boot,'primary section-gap')));}}
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh(true);});
 setInterval(()=>{if(!document.hidden)refresh(true);},30000);
 window.addEventListener('online',()=>refresh(true));

@@ -35,7 +35,7 @@ def test_confirm_tool_requires_explicit_opt_in():
     mcp = module()
     server = mcp.build_server(mcp.APIProxy('http://127.0.0.1:8765', 'test-token'))
     names = {tool.name for tool in asyncio.run(server.list_tools())}
-    assert {'list_items', 'get_item', 'list_notifications', 'calendar_events', 'list_artifacts', 'model_spec', 'create_draft', 'sync', 'generate_plan'} <= names
+    assert {'list_items', 'get_item', 'list_notifications', 'calendar_events', 'list_artifacts', 'create_draft', 'sync', 'generate_plan'} <= names
     assert 'confirm_draft' not in names
     server = mcp.build_server(mcp.APIProxy('http://127.0.0.1:8765', 'test-token'), allow_confirm=True)
     assert 'confirm_draft' in {tool.name for tool in asyncio.run(server.list_tools())}

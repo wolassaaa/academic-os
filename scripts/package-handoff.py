@@ -16,7 +16,7 @@ PRIVATE_TABLES = ('sessions', 'tokens', 'locks', 'login_attempts')
 BUSINESS_TABLES = ('mail', 'items', 'calendar_mappings', 'notifications', 'drafts', 'artifacts', 'users', 'source_records')
 SECRET_KEYS = {'access_token', 'refresh_token', 'wstoken', 'privatetoken', 'token', 'client_secret',
                'password', 'api_key', 'authorization', 'cookies', 'app_secret'}
-SKIP_DIRS = {'.git', '.venv', '__pycache__', '.pytest_cache', '.ruff_cache', 'node_modules', '.site-state'}
+SKIP_DIRS = {'.git', '.venv', '__pycache__', '.pytest_cache', '.ruff_cache', 'node_modules'}
 
 
 def sha256(path):
@@ -155,7 +155,7 @@ def build(stage, active_config):
     stage = stage.resolve()
     assert stage.is_relative_to(ROOT / 'dist')
     stage.mkdir(parents=True, exist_ok=False)
-    for name in ('src', 'tests', 'schemas', 'scripts', 'docs', 'website'):
+    for name in ('src', 'tests', 'scripts', 'docs'):
         copy_tree(ROOT / name, stage / 'Source' / name)
     for name in ('.gitignore', 'README.md', 'THIRD-PARTY-NOTICES.md', 'config.example.json', 'pyproject.toml', 'requirements.lock.txt'):
         copy_file(ROOT / name, stage / 'Source' / name)

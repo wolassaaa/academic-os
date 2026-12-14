@@ -236,14 +236,17 @@ class Core:
             # The permission decision must use the same locked state as the write.
             if authorize_reopen is not None and "status" in changes and item["status"] in {"completed", "submitted", "cancelled"}:
                 authorize_reopen()
-            old_due = item["source_due_at"]
+            old_due, old_title = item["source_due_at"], item["title"]
             if "review_state" in changes and changes["review_state"] != "conflict" and db.execute("SELECT 1 FROM conflicts WHERE item_id=? AND state='open'", (item_id,)).fetchone():
                 raise Conflict("resolve_conflict_first")
             item.update(changes)
             self._new_item(item)  # Validate editable fields.
             if "source_due_at" in changes:
                 item["source_due_at"] = iso(changes["source_due_at"])
-            owned = {field: item[field] for field in ("title", "source_due_at") if field in changes}
+            # The edit form sends every field on each save: only a value the owner actually changed is the owner's.
+            changed = {"title": "title" in changes and str(item["title"]).strip() != str(old_title).strip(),
+                       "source_due_at": "source_due_at" in changes and item["source_due_at"] != old_due}
+            owned = {field: item[field] for field, differs in changed.items() if differs}
             if owned:  # sync never overwrites these again; a later school change opens a conflict instead
                 item["owner_set"] = {**(item.get("owner_set") or {}), **owned}
             if item["status"] not in {"pending", "in_progress", "submitted", "completed", "cancelled", "unknown"}:

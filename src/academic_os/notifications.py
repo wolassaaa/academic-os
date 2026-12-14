@@ -5,16 +5,61 @@ import html
 import json
 import re
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo
 
 from .core import Conflict, identifier, utcnow
 from .db import dumps
 from . import personal_status
-from .mail_triage import formal, review_revision
+from .mail_triage import formal, mail_evidence, review_revision
 
 
 SUBMISSION_LABELS = {'submitted': '已提交', 'in_progress': '进行中', 'not_started': '未提交'}
 KIND_LABELS = {'assignment': '作业', 'quiz': '测验', 'exam': '考试', 'task': '任务', 'event': '活动'}
+CLOSED = {"completed", "submitted", "cancelled"}
+LEVELS = [(168, "7d"), (120, "5d"), (72, "3d"), (24, "1d"), (3, "3h"), (0, "due")]
+OVERDUE_DAYS = (0, 1, 3)  # local calendar days after the due date; later (and a first sync of old work) stays quiet
+DATE_ONLY = re.compile(r':(\d{4}-\d{2}-\d{2}):date$')  # extraction.email_records source_id of a date without a time
+MOODLE_ALERT_AFTER_SECONDS = 2 * 3600  # a school maintenance window or a flaky hour stays quiet; a revoked token does not
+MOODLE_REASONS = {'moodle_unreadable': '令牌失效或学校站点读不到', 'moodle_incomplete_snapshot': '只读到了一部分课程',
+                  'RuntimeError': '采集进程失败（授权或网络）'}
+
+
+def stopped(item):
+    """No reminder once the item is closed, or once the school has observed a submission: a personal status the
+    owner saved (the edit form always sends one) keeps showing, but it cannot keep reminders going."""
+    return item["status"] in CLOSED or personal_status.school_submitted(item)
+
+
+def level_for(due, now, tz):
+    """The tier for this moment, or None. Before the deadline: the smallest threshold already crossed (missed tiers
+    are not replayed). After it: one reminder on local calendar days 0, 1 and 3 after the due date, then none."""
+    hours = (due - now).total_seconds() / 3600
+    if hours > LEVELS[0][0]:
+        return None
+    if hours >= 0:
+        return [level for threshold, level in LEVELS if hours <= threshold][-1]
+    today = now.astimezone(tz).date()
+    return "overdue:" + today.isoformat() if (today - due.astimezone(tz).date()).days in OVERDUE_DAYS else None
+
+
+def date_only_due(item, tz):
+    """A confirmed mail deadline that had a date but no time (review_state needs_date): 23:59 local on that date,
+    the earliest one if the mail evidence names several. None when there is no such date."""
+    if item.get("source_due_at") or item.get("review_state") != "needs_date":
+        return None
+    days = []
+    for entry in mail_evidence(item):
+        found = None if entry.get("due_at") else DATE_ONLY.search(str(entry.get("source_id", "")))
+        if found:
+            try:
+                days.append(date.fromisoformat(found[1]))
+            except ValueError:
+                continue
+    if not days:
+        return None
+    day = min(days)
+    return datetime(day.year, day.month, day.day, 23, 59, tzinfo=tz)
 
 
 def summary_text(value, limit=160):
@@ -42,14 +87,17 @@ def moodle_context(core, item_id):
             'summary': summary_text(activity.get('intro') or module.get('description'))}
 
 
-def reminder_body(item, hours, context):
+def reminder_body(item, hours, context, assumed_due=None):
     lines = []
     if item.get('course'):
         lines.append(f"课程：{item['course']} · {KIND_LABELS.get(item.get('kind'), '事项')}")
+    due = assumed_due.strftime('%Y-%m-%d %H:%M') if assumed_due else item['source_due_at']
     if hours >= 0:
-        lines.append(f"截止：{item['source_due_at']}（剩余 {hours:.1f} 小时）")
+        lines.append(f"截止：{due}（剩余 {hours:.1f} 小时）")
     else:
-        lines.append(f"截止：{item['source_due_at']}（已逾期 {-hours:.1f} 小时）")
+        lines.append(f"截止：{due}（已逾期 {-hours:.1f} 小时）")
+    if assumed_due:
+        lines.append('时间未知：邮件只写了日期，按当天 23:59 提醒；知道具体时间后请在工作台补上。')
     if context.get('submission'):
         lines.append('学校提交状态：' + SUBMISSION_LABELS.get(context['submission'], '未能确认'))
     else:
@@ -72,7 +120,7 @@ class Notifications:
         with self.core.db.transaction() as db:
             if item_id and "source_due_at" in document:
                 current = self.core._get(db, item_id)
-                if not formal(current) or review_revision(current) != document.get('mail_review_revision', 0) or current["source_due_at"] != document["source_due_at"] or current.get("deadline_revision", 1) != document.get("deadline_revision", 1) or current["status"] in {"completed", "submitted", "cancelled"}:
+                if not formal(current) or review_revision(current) != document.get('mail_review_revision', 0) or current["source_due_at"] != document["source_due_at"] or current.get("deadline_revision", 1) != document.get("deadline_revision", 1) or stopped(current):
                     return None
             previous = db.execute("SELECT id FROM notifications WHERE unique_key=?", (key,)).fetchone()
             if previous:
@@ -99,7 +147,7 @@ class Notifications:
                 if "source_due_at" in document and (not formal(item) or review_revision(item) != document.get('mail_review_revision', 0) or item["source_due_at"] != document["source_due_at"] or item.get("deadline_revision", 1) != document.get("deadline_revision", 1)):
                     db.execute("UPDATE notifications SET state='superseded' WHERE id=?", (row["id"],))
                     return row["id"]
-                if item["status"] in {"completed", "submitted", "cancelled"}:
+                if stopped(item):
                     db.execute("UPDATE notifications SET state='completed' WHERE id=?", (row["id"],))
                     return row["id"]
             if row["channel"] == "workbench":
@@ -205,31 +253,73 @@ class Notifications:
                 document = {'title': f'Google 授权即将到期 · {label}', 'body': f"OAuth 应用为 Testing 状态，授权约 7 天失效，预计 {state['expires_estimate']} 到期。\n请提前在设置中“修复授权”，或将应用发布到 In production。", 'kind': 'auth'}
                 for channel in channels:
                     self.queue(channel, document, f"auth-expiring:{channel}:{aid}:{state['authorized_at']}")
+        self.moodle_alert(health['sources'])
+
+    def moodle_alert(self, sources):
+        """Push a Moodle that has not been read for a while: once per outage, once on recovery.
+
+        A Moodle that cannot be read must never look like a week with no homework.
+        """
+        settings = self.core.settings
+        row = next((s for s in sources if s['id'] == 'moodle'), None)
+        open_incident = self.core.db.get_meta('source-incident:moodle')
+        channels = ['workbench'] + (['feishu'] if settings.feishu.get('chat_id') else []) + (['email'] if settings.notifications.get('email_recipients') else [])
+        if not settings.moodle.get('enabled') or not row:
+            if open_incident:
+                self.core.db.set_meta('source-incident:moodle', None)
+            return
+        last = row.get('last_success')
+        failing = row['status'] == 'error' and (not last or (datetime.now(timezone.utc) - datetime.fromisoformat(last)).total_seconds() >= MOODLE_ALERT_AFTER_SECONDS)
+        if failing and not open_incident:
+            incident = last or 'never'
+            reason = MOODLE_REASONS.get(row.get('error') or '', row.get('error') or '未知')
+            if last:
+                when = datetime.fromisoformat(last).astimezone(ZoneInfo(settings.timezone)).strftime('%m-%d %H:%M')
+                body = f"最近一次读到 Moodle 是 {when}（原因：{reason}）。这之后的新作业和改期都看不到，提醒只能按旧数据发，列表空着不代表没有作业。"
+            else:
+                body = f"Moodle 从未读取成功（原因：{reason}）。在它读通之前，列表空着不代表没有作业。"
+            document = {'title': '读不到学校 Moodle', 'body': body + '\n请到工作台“账号与同步”看出错原因；令牌失效就重新连接 Moodle。', 'kind': 'source'}
+            for channel in channels:
+                self.queue(channel, document, f'source-failing:{channel}:moodle:{incident}')
+            self.core.db.set_meta('source-incident:moodle', incident)
+        elif open_incident and row['status'] == 'ok':
+            for channel in channels:
+                self.queue(channel, {'title': 'Moodle 已恢复读取', 'body': '学校作业和截止已重新同步。', 'kind': 'source'}, f'source-recovered:{channel}:moodle:{open_incident}')
+            self.core.db.set_meta('source-incident:moodle', None)
 
     def generate(self, now=None):
         now = now or datetime.now(timezone.utc)
-        levels = [(168, "7d"), (120, "5d"), (72, "3d"), (24, "1d"), (3, "3h"), (0, "due")]
+        tz = ZoneInfo(self.core.settings.timezone)
         count = 0
         for item in self.core.list_items():
-            if not formal(item) or item["status"] in {"completed", "submitted", "cancelled"} or not item["source_due_at"]:
+            if not formal(item) or stopped(item):
                 continue
-            hours = (datetime.fromisoformat(item["source_due_at"]) - now).total_seconds() / 3600
-            if hours > 168:
+            assumed = None if item["source_due_at"] else date_only_due(item, tz)
+            if not item["source_due_at"] and not assumed:
                 continue
-            hit = [level for threshold, level in levels if hours <= threshold]
-            if not hit:
+            due = assumed or datetime.fromisoformat(item["source_due_at"])
+            level = level_for(due, now, tz)
+            if not level:
                 continue
-            level = hit[-1] if hours >= 0 else "overdue:" + now.date().isoformat()
+            hours = (due - now).total_seconds() / 3600
             revision = item.get("deadline_revision", 1)
             mail_revision = review_revision(item)
             suffix = f':mail:{mail_revision}' if mail_revision else ''
-            key = hashlib.sha256(f"{item['id']}:{item['source_due_at']}:{revision}:{level}{suffix}".encode()).hexdigest()
-            document = {"title": "学业提醒 · " + item["title"], "body": reminder_body(item, hours, moodle_context(self.core, item["id"])), "level": level, "group_key": key, "source_due_at": item["source_due_at"], "deadline_revision": revision}
-            document['mail_review_revision'] = mail_revision
-            self.queue("workbench", document, "workbench:" + key, item["id"])
-            if self.core.settings.feishu.get("chat_id"):
-                self.queue("feishu", document, "feishu:" + key, item["id"])
-            if hours <= 24 and self.core.settings.notifications.get("email_recipients"):
-                self.queue("email", document, "email:" + key, item["id"])
+            basis = item["source_due_at"] or "date-only:" + assumed.isoformat()
+            key = hashlib.sha256(f"{item['id']}:{basis}:{revision}:{level}{suffix}".encode()).hexdigest()
             count += 1
+            channels = ["workbench"] + (["feishu"] if self.core.settings.feishu.get("chat_id") else []) \
+                + (["email"] if hours <= 24 and self.core.settings.notifications.get("email_recipients") else [])
+            with self.core.db.connect() as db:
+                known = {r[0] for r in db.execute("SELECT unique_key FROM notifications WHERE unique_key IN (%s)" % ",".join("?" * len(channels)),
+                                                  [c + ":" + key for c in channels])}
+            channels = [c for c in channels if c + ":" + key not in known]
+            if not channels:
+                continue  # this tier is already queued on every channel; queue() would return the existing ids
+            # source_due_at stays the item's own value (None for a date-only mail), so queue and dispatch still
+            # supersede this reminder once the owner adds a time.
+            document = {"title": "学业提醒 · " + item["title"], "body": reminder_body(item, hours, moodle_context(self.core, item["id"]), assumed), "level": level, "group_key": key, "source_due_at": item["source_due_at"], "deadline_revision": revision}
+            document['mail_review_revision'] = mail_revision
+            for channel in channels:
+                self.queue(channel, document, channel + ":" + key, item["id"])
         return {"considered": count}

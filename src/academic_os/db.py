@@ -71,7 +71,10 @@ class Database:
                 with sqlite3.connect(backup) as saved:
                     db.backup(saved)
             db.execute("PRAGMA journal_mode=WAL")
-            db.executescript(SCHEMA)
+            # One transaction: in autocommit mode every CREATE is flushed to disk on its own
+            # (about 1.5 s for a new database on Windows instead of 0.06 s). IMMEDIATE waits for a
+            # concurrent writer up front instead of failing on a lock upgrade halfway through.
+            db.executescript("BEGIN IMMEDIATE;" + SCHEMA + "COMMIT;")
             db.execute("INSERT OR IGNORE INTO meta VALUES('schema_version','1')")
 
     @contextmanager

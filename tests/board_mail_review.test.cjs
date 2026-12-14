@@ -10,9 +10,11 @@ assert.equal(R.changes(item,{title:'Edited',local:'',exact:'2026-11-01T01:30:00-
 assert.throws(()=>R.changes(item,{title:' ',local:'',exact:''}));
 assert.throws(()=>R.changes(item,{title:'Edited',local:'',exact:'2026-02-30T12:00:00Z'}));
 assert.throws(()=>R.changes(item,{title:'Edited',local:'',exact:'2089-12-31T23:30:00-02:00'}),e=>e.code==='invalid-date');
-process.env.TZ='America/New_York';
-assert.throws(()=>R.changes(item,{title:'Edited',local:'2026-03-08T02:30',exact:''}),e=>e.code==='time-gap');
-assert.throws(()=>R.changes(item,{title:'Edited',local:'2026-11-01T01:30',exact:''}),e=>e.code==='time-ambiguous');
+// DST is judged in the configured zone the page shows, whatever zone the browser runs in.
+process.env.TZ='Asia/Seoul';
+assert.throws(()=>R.changes(item,{title:'Edited',local:'2026-03-08T02:30',exact:''},'America/New_York'),e=>e.code==='time-gap');
+assert.throws(()=>R.changes(item,{title:'Edited',local:'2026-11-01T01:30',exact:''},'America/New_York'),e=>e.code==='time-ambiguous');
+assert.equal(R.changes(item,{title:'Edited',local:'2026-11-01T02:30',exact:''},'America/New_York').source_due_at,'2026-11-01T07:30:00.000Z');
 let status=200,remote=false,bad=false;const calls=[];
 const transport=async(url,o)=>{calls.push([url,o]);if(url.endsWith('/session'))return{ok:true,status:200,json:async()=>({authenticated:true,remote,username:'fixture',csrf_token:'csrf-fixture'})};return{ok:status<400,status,json:async()=>bad?null:{...item,version:4,mail_review:{state:'confirmed',revision:1}}};};
 (async()=>{const a=create(transport);await a.session();const receipt=await a.review(item,'confirm',{title:'Edited',source_due_at:null},'same-key','fixture');assert.equal(receipt.version,4);const [u,o]=calls.at(-1);assert.equal(u,'/api/v1/items/a%2Fb/mail-review');assert.equal(o.method,'POST');assert.equal(o.headers['X-CSRF-Token'],'csrf-fixture');assert.equal(o.headers['Idempotency-Key'],'same-key');assert.deepEqual(JSON.parse(o.body),{action:'confirm',expected_version:3,changes:{title:'Edited',source_due_at:null}});

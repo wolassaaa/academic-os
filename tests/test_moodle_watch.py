@@ -1,4 +1,5 @@
 """Standalone read-only Moodle watcher for always-on personal agents (scripts/agent/moodle_watch.py), against a fake Moodle."""
+import argparse
 import base64
 import hashlib
 import importlib.util
@@ -9,6 +10,7 @@ import sys
 import threading
 import time
 import urllib.parse
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -110,9 +112,10 @@ def fake():
     server.close()
 
 
-def run_script(args, fake, home, token=TOKEN):
+def run_script(args, fake, home, token=TOKEN, **settings):
     env = {k: v for k, v in os.environ.items() if not k.startswith('MOODLE_')}
-    env.update({'MOODLE_WATCH_HOME': str(home), 'MOODLE_SITE': fake.site, 'MOODLE_TOKEN': token, 'PYTHONIOENCODING': 'utf-8'})
+    env.update({'MOODLE_WATCH_HOME': str(home), 'MOODLE_SITE': fake.site, 'MOODLE_TOKEN': token, 'PYTHONIOENCODING': 'utf-8',
+                **settings})
     return subprocess.run([sys.executable, '-I', str(SCRIPT), *args], env=env, capture_output=True, text=True, encoding='utf-8', timeout=60)
 
 
@@ -238,6 +241,46 @@ def test_each_deadline_of_an_activity_is_its_own_item_and_opens_is_never_a_deadl
     assert state['items']['workshop:501:closesubmission']['due'] == now - DAY
 
 
+def test_an_expected_completion_date_is_not_a_deadline_of_its_own(fake, tmp_path):
+    due, forum_due = fake.assignments[0]['duedate'], fake.events[1]['timesort']
+    fake.quizzes.clear()
+    report, forum = fake.events
+    # The teacher's "expect completed on" date: Moodle puts it in the timeline as its own action event.
+    fake.events = [report, dict(report, id=902, name='Reading report should be completed', eventtype='expectcompletionon',
+                                timesort=due - 2 * DAY),
+                   forum, dict(forum, id=903, name='Forum post should be completed', eventtype='expectcompletionon',
+                               timesort=forum_due - DAY)]
+    first = last(run_script(['run', *at(due, 100)], fake, tmp_path))
+    upcoming = {i['id']: i for i in first['upcoming']}
+    assert set(upcoming) == {'assign:101', 'forum:301'}
+    assert upcoming['assign:101']['due'] == due and upcoming['forum:301']['due'] == forum_due  # the real date wins
+    assert upcoming['forum:301']['title'] == 'Forum post'
+    fake.errors['core_calendar_get_action_events_by_timesort'] = 'moodle_exception'
+    hiccup = last(run_script(['run', *at(due, 99)], fake, tmp_path))
+    assert hiccup['removed'] == [] and hiccup['added'] == []
+    del fake.errors['core_calendar_get_action_events_by_timesort']
+    fake.events = []  # completed: both events leave the timeline
+    done = last(run_script(['run', *at(due, 98)], fake, tmp_path))
+    assert done['removed'] == [] and done['added'] == [] and '消失' not in done['summary']
+
+
+def test_a_graders_deadline_is_not_homework(fake, tmp_path):
+    due = fake.assignments[0]['duedate']
+    fake.quizzes.clear()
+    # A TA sees "due to be graded" in the timeline; it says nothing about the TA's own homework.
+    fake.events = [dict(fake.events[0], id=904, name='Reading report is due to be graded', eventtype='gradingdue',
+                        timesort=due + 7 * DAY)]
+    first = last(run_script(['run', *at(due, 100)], fake, tmp_path))
+    assert [(i['id'], i['todo'], i['due']) for i in first['upcoming']] == [('assign:101', False, due)]
+
+
+def test_only_course_api_items_can_disappear():
+    module = watch_module()
+    assert module.removable('assign:101') and module.removable('quiz:201')
+    assert not module.removable('assign:101:closesubmission') and not module.removable('forum:301')
+    assert not module.removable('event:900')
+
+
 def test_a_course_warning_keeps_that_courses_items(fake, tmp_path):
     run_script(['run'], fake, tmp_path)
     fake.assign_warnings = [{'item': 'course', 'itemid': 1, 'warningcode': '1', 'message': 'No access rights in module context'}]
@@ -307,13 +350,17 @@ def test_no_reminder_once_the_school_says_submitted(fake, tmp_path):
     assert last(run_script(['run', *at(due, 2)], fake, tmp_path))['reminders'] == []  # the seen submission is kept
 
 
-def test_gone_from_the_timeline_but_not_submitted_still_reminds(fake, tmp_path):
+def test_gone_from_the_timeline_but_not_submitted_still_reminds_with_a_note(fake, tmp_path):
     due = fake.assignments[0]['duedate']
     fake.quizzes.clear()
-    fake.events = []  # e.g. completion "view": opening the page removes the event without a submission
+    # e.g. completion "view": opening the page removes the event without a submission. Moodle also leaves an activity
+    # out of the timeline when you are not a student in that course (a TA) or marked it complete yourself, so the
+    # reminder says why it may not apply.
+    fake.events = []
     run_script(['run', *at(due, 100)], fake, tmp_path)
     result = last(run_script(['run', *at(due, 20)], fake, tmp_path))
-    assert reminder_ids(result) == [('assign:101', 24)] and '如果已经交了' not in result['summary']
+    assert reminder_ids(result) == [('assign:101', 24)] and result['reminders'][0]['basis'] == 'absent'
+    assert '不在 Moodle 的“需要处理”时间线里' in result['summary'] and '如果已经交了' not in result['summary']
 
 
 def test_remind_with_a_note_when_the_submission_cannot_be_read(fake, tmp_path):
@@ -360,6 +407,45 @@ def test_a_temporary_problem_is_told_only_after_three_hours(fake, tmp_path):
     assert '无法识别' in told.stdout and '已持续约 3 小时' in told.stdout
     fake.html = ''
     assert '恢复' in run_script(['run', '--quiet', '--now', str(now + 5 * 3600)], fake, tmp_path).stdout
+
+
+def test_temporary_problems_that_alternate_are_one_outage(tmp_path, capsys):
+    # A school site going down often answers "unreachable" and a maintenance page in turn.
+    module = watch_module()
+    args = argparse.Namespace(quiet=True, empty_output='', format='json')
+    path, start, told = tmp_path / 'state.json', 1_800_000_000, []
+    for step in range(10):  # every 30 minutes for 4.5 hours
+        code = 'unreachable' if step % 2 == 0 else 'bad_response'
+        now = datetime.fromtimestamp(start + step * 1800, timezone.utc)
+        module.failure(module.MoodleError(code), module.read_state(path, []), path, now, [72, 24, 3], timezone.utc, args)
+        told.append(capsys.readouterr().out)
+    assert not any(told[:6]) and '已持续约 3 小时' in told[6] and not any(told[7:])
+
+
+def test_an_item_hidden_for_a_while_does_not_repeat_a_tier(fake, tmp_path):
+    due = fake.assignments[0]['duedate']
+    fake.quizzes.clear()
+    fake.events = [fake.events[0]]
+    run_script(['run', *at(due, 100)], fake, tmp_path)
+    assert reminder_ids(last(run_script(['run', *at(due, 50)], fake, tmp_path))) == [('assign:101', 72)]
+    hidden, event = fake.assignments.pop(), fake.events.pop()  # the teacher hides the assignment for a moment
+    assert [i['id'] for i in last(run_script(['run', *at(due, 49)], fake, tmp_path))['removed']] == ['assign:101']
+    fake.assignments.append(hidden)
+    fake.events.append(event)
+    back = last(run_script(['run', *at(due, 48)], fake, tmp_path))
+    assert [i['id'] for i in back['added']] == ['assign:101'] and back['reminders'] == []
+
+
+@pytest.mark.parametrize('setting,value,text', [('MOODLE_SITE', 'http://school.example.edu', 'https://'),
+                                                ('MOODLE_UTC_OFFSET', '8 hours', '+08:00')])
+def test_quiet_mode_tells_a_settings_mistake_like_any_other_error(fake, tmp_path, setting, value, text):
+    now = int(time.time())
+    first = run_script(['run', '--quiet', '--now', str(now)], fake, tmp_path, **{setting: value})
+    assert first.returncode == 0 and first.stderr == '' and text in first.stdout
+    again = run_script(['run', '--quiet', '--now', str(now + 3600)], fake, tmp_path, **{setting: value})
+    assert again.returncode == 0 and again.stdout == '' and again.stderr == ''  # told once a day
+    loud = run_script(['run', '--now', str(now + 7200)], fake, tmp_path, **{setting: value})
+    assert loud.returncode == 2 and last(loud)['ok'] is False and loud.stderr == ''
 
 
 def test_a_failed_print_does_not_lose_the_news(fake, tmp_path, monkeypatch, capsys):

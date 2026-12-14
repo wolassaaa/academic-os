@@ -5,15 +5,24 @@ import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-PATTERN = re.compile(r"(?<!\d)(?P<year>20\d{2})\s*(?:年|[-/])\s*(?P<month>\d{1,2})\s*(?:月|[-/])\s*(?P<day>\d{1,2})(?:日)?(?:[ T]*(?P<hour>\d{1,2}):(?P<minute>\d{2}))?(?!\d)")
+PATTERN = re.compile(r"(?<!\d)(?P<year>20\d{2})\s*(?:年|[-/])\s*(?P<month>\d{1,2})\s*(?:月|[-/])\s*(?P<day>\d{1,2})(?:日)?(?:[ T]*(?P<hour>\d{1,2}):(?P<minute>\d{2})(?:\s*(?P<meridiem>[AaPp])\.?\s?[Mm]\.?(?![A-Za-z]))?)?(?!\d)")
 ROLES = {"registration": ("报名", "registration", "register"), "submission": ("提交", "材料", "submission", "submit"), "event": ("活动", "讲座", "workshop", "event", "lecture"), "deadline": ("截止", "deadline", "due")}
+
+
+def hour_of(match) -> int:
+    """24-hour clock hour: 12 AM is 00, 12 PM is 12, other PM hours add 12. An hour already past 12 is kept."""
+    hour = int(match["hour"] or 0)
+    meridiem = (match["meridiem"] or "").casefold()
+    if meridiem and 1 <= hour <= 12:
+        return hour % 12 + (12 if meridiem == "p" else 0)
+    return hour
 
 
 def extract_date_nodes(text: str, timezone: str, now: datetime | None = None) -> list[dict]:
     nodes = []
     for match in PATTERN.finditer(text):
         try:
-            dt = datetime(int(match["year"]), int(match["month"]), int(match["day"]), int(match["hour"] or 0), int(match["minute"] or 0), tzinfo=ZoneInfo(timezone))
+            dt = datetime(int(match["year"]), int(match["month"]), int(match["day"]), hour_of(match), int(match["minute"] or 0), tzinfo=ZoneInfo(timezone))
         except ValueError:
             continue
         before = re.split(r"[。；;\n]", text[max(0, match.start() - 100):match.start()])[-1].casefold()

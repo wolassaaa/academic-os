@@ -151,6 +151,13 @@ with tempfile.TemporaryDirectory(prefix="academic-board-test-") as temp:
                 page.goto(url + "/board/")
                 page.wait_for_function("()=>globalThis.AcademicServiceView?.state==='expired'")
                 expect(page.get_by_role("link", name="前往登录", exact=True)).to_be_visible()
+                # Never signed in: ask to sign in (not "expired"), and come back to this page afterwards.
+                expect(page.locator(".service-status")).to_contain_text("请先登录")
+                expect(page.locator(".service-status")).not_to_contain_text("已过期")
+                assert (
+                    page.get_by_role("link", name="前往登录", exact=True).get_attribute("href")
+                    == "/?next=%2Fboard%2Findex.html"
+                )
                 expect(page.locator("main")).to_be_hidden()
                 assert "测试任务" not in page.locator("body").inner_text()
                 assert (
@@ -163,6 +170,9 @@ with tempfile.TemporaryDirectory(prefix="academic-board-test-") as temp:
                 page.get_by_role("button", name="刷新", exact=True).click()
                 ready()
                 assert page.evaluate("AcademicBoardPreview.mode") == "service"
+                # No permanently disabled mock-up controls on the board.
+                assert page.locator("button[disabled][title*='静态展示']").count() == 0
+                assert "添加任务" not in page.locator("body").inner_text()
                 expect(page.locator(".cards .task-card")).to_have_count(6)
                 page.evaluate("window.scrollTo(0,0)")
                 page.screenshot(path=str(a.screenshots / ("index-" + label + ".png")), full_page=True)
@@ -192,6 +202,8 @@ with tempfile.TemporaryDirectory(prefix="academic-board-test-") as temp:
                 page.get_by_role("button", name="清除筛选", exact=True).click()
                 page.get_by_role("link", name="全部待办", exact=True).first.click()
                 ready()
+                assert page.locator("button[disabled][title*='静态展示']").count() == 0
+                assert "仅外观" not in page.content() and "添加任务" not in page.locator("body").inner_text()
                 assert page.locator(".all-task-list .task-row").count() == len(core.list_items(view="formal"))
                 page.get_by_label("搜索任务或课程").fill("不存在的搜索")
                 expect(page.locator(".empty-state")).to_contain_text("没有符合条件")
@@ -243,6 +255,8 @@ with tempfile.TemporaryDirectory(prefix="academic-board-test-") as temp:
                 page.get_by_role("button", name="刷新", exact=True).click()
                 page.wait_for_function("()=>globalThis.AcademicServiceView.state==='expired'")
                 expect(page.locator("main")).to_be_hidden()
+                # This page had a session, so here it really did expire.
+                expect(page.locator(".service-status")).to_contain_text("登录已过期")
                 assert "测试任务" not in page.locator("body").inner_text()
                 page.unroute("**/api/v1/session")
                 page.get_by_role("button", name="刷新", exact=True).click()
@@ -251,6 +265,29 @@ with tempfile.TemporaryDirectory(prefix="academic-board-test-") as temp:
                 page.get_by_role("button", name="刷新", exact=True).click()
                 ready()
                 expect(page.locator(".cards")).to_contain_text("还没有待办")
+                expect(page.locator(".cards")).not_to_contain_text("还没连接 Moodle")
+                # Nothing has ever synced: say Moodle is not connected and link to the account page.
+                page.route(
+                    "**/api/v1/health",
+                    lambda r: r.fulfill(
+                        json={
+                            "mode": "shadow",
+                            "worker_online": True,
+                            "data_stale": False,
+                            "sources": [
+                                {"id": "job:sources_sync", "status": "ok", "stale": False,
+                                 "last_success": "2026-10-15T03:59:00+00:00", "last_attempt": "2026-10-15T03:59:00+00:00"}
+                            ],
+                        }
+                    ),
+                )
+                page.get_by_role("button", name="刷新", exact=True).click()
+                ready()
+                expect(page.locator(".cards")).to_contain_text("还没连接 Moodle")
+                expect(page.locator(".cards").get_by_role("link", name="去连接 Moodle")).to_have_attribute(
+                    "href", "/?page=config"
+                )
+                page.unroute("**/api/v1/health")
                 page.unroute("**/api/v1/items?view=formal")
                 page.get_by_role("button", name="刷新", exact=True).click()
                 ready()
@@ -262,8 +299,20 @@ with tempfile.TemporaryDirectory(prefix="academic-board-test-") as temp:
                     "external-" + label,
                 )
                 original = json.dumps(core.list_items(), sort_keys=True)
-                page.get_by_role("button", name="刷新", exact=True).click()
+                # The board polls on its own (timer, focus, back online): a new item shows without clicking 刷新.
+                page.evaluate("window.dispatchEvent(new Event('online'))")
+                page.wait_for_function("()=>AcademicServiceView.state==='ready'&&AcademicBoardPreview.itemCount===" + str(count + 1))
+                # A dead backend is visible: data is marked stale with the time it stopped, items stay.
+                page.route("**/api/v1/**", lambda r: r.abort("connectionrefused"))
+                page.evaluate("window.dispatchEvent(new Event('online'))")
+                page.wait_for_function("()=>AcademicServiceView.state==='stale'")
+                expect(page.locator(".service-status")).to_contain_text("连不上 · 数据停在 ")
+                expect(page.locator("main")).to_be_visible()
+                assert page.evaluate("AcademicBoardPreview.itemCount") == count + 1
+                page.unroute("**/api/v1/**")
+                page.evaluate("window.dispatchEvent(new Event('online'))")
                 ready()
+                expect(page.locator(".service-status")).not_to_contain_text("连不上")
                 assert page.evaluate("AcademicBoardPreview.itemCount") == count + 1
                 violations.extend(page.evaluate("cspViolations"))
                 context.close()

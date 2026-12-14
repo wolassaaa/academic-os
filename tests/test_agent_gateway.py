@@ -137,7 +137,7 @@ def test_official_streamable_http_client_feed_ack_and_scope(business, gateway):
 def wake_module():
     import importlib.util
     from pathlib import Path
-    path = Path(__file__).resolve().parents[1] / 'scripts' / 'hermes' / 'academic_os_wake.py'
+    path = Path(__file__).resolve().parents[1] / 'scripts' / 'agent' / 'academic_os_wake.py'
     spec = importlib.util.spec_from_file_location('academic_os_wake', path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -150,39 +150,15 @@ def test_wake_gate_new_mail_then_quiet_then_auth_once(business, gateway):
     wake = wake_module()
     token = auth.issue_token('hermes-wake', ['read', 'sync'])
     state = {}
-    awake, context = wake.decide(gateway, token, state)
+    awake, context = wake.decide(gateway, token, state, 'hermes')
     assert awake and '新采集' in context
     acknowledge(core, 'hermes', core.health()['consumers'][0]['cursor'] + 1, 0)
-    assert wake.decide(gateway, token, state) == (False, None)
+    assert wake.decide(gateway, token, state, 'hermes') == (False, None)
     core.settings.google_accounts = [{'id': 'acc', 'secret_ref': 'account-acc', 'email': 'student@example.test', 'calendars': []}]
     core.source_health('gmail:acc', False, 'google_reauthorization_required')
-    awake, context = wake.decide(gateway, token, state)
+    awake, context = wake.decide(gateway, token, state, 'hermes')
     assert awake and '重新授权' in context
-    assert wake.decide(gateway, token, state) == (False, None)
-
-
-def test_wake_gate_unreachable_reminds_at_most_every_six_hours(tmp_path):
-    wake = wake_module()
-    state = {}
-    awake, context = wake.decide('http://127.0.0.1:1/mcp', 'token', state, now=1000)
-    assert awake and '不可达' in context
-    assert wake.decide('http://127.0.0.1:1/mcp', 'token', state, now=1000 + 3600) == (False, None)
-    assert wake.decide('http://127.0.0.1:1/mcp', 'token', state, now=1000 + 7 * 3600)[0]
-
-
-def test_wake_script_prints_hermes_gate_line(business, gateway, tmp_path):
-    import os
-    import subprocess
-    import sys
-    from pathlib import Path
-    core, auth, url, item = business
-    token = auth.issue_token('hermes-wake-cli', ['read'])
-    script = Path(__file__).resolve().parents[1] / 'scripts' / 'hermes' / 'academic_os_wake.py'
-    env = {**os.environ, 'ACADEMIC_OS_MCP_URL': gateway, 'ACADEMIC_OS_TOKEN': token, 'HERMES_HOME': str(tmp_path), 'PYTHONIOENCODING': 'utf-8'}
-    output = subprocess.run([sys.executable, '-I', str(script)], env=env, capture_output=True, text=True, encoding='utf-8', timeout=60, check=True).stdout
-    line = json.loads(output.strip().splitlines()[-1])
-    assert line['wakeAgent'] is True and line['context']
-    assert (tmp_path / 'scripts' / '.academic-os-wake.json').exists()
+    assert wake.decide(gateway, token, state, 'hermes') == (False, None)
 
 
 def test_agent_neutral_gate_against_the_real_gateway(business, gateway, tmp_path):
