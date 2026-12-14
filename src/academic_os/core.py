@@ -243,6 +243,9 @@ class Core:
             self._new_item(item)  # Validate editable fields.
             if "source_due_at" in changes:
                 item["source_due_at"] = iso(changes["source_due_at"])
+            owned = {field: item[field] for field in ("title", "source_due_at") if field in changes}
+            if owned:  # sync never overwrites these again; a later school change opens a conflict instead
+                item["owner_set"] = {**(item.get("owner_set") or {}), **owned}
             if item["status"] not in {"pending", "in_progress", "submitted", "completed", "cancelled", "unknown"}:
                 raise ValueError("Invalid status")
             if "status" in changes:
@@ -266,7 +269,9 @@ class Core:
     def _invalidate_notices(db, item_id):
         db.execute("UPDATE notifications SET state='superseded',lease_token=NULL,lease_until=NULL WHERE item_id=? AND state IN ('queued','failed','snoozed','sending','preview')", (item_id,))
 
-    def ingest(self, source, records):
+    def ingest(self, source, records, healthy=True):
+        """Merge source records into items. ``healthy=False`` when the caller knows the read itself failed: the
+        source then keeps its last real success instead of looking freshly synced."""
         out = []
         with self.db.transaction() as db:
             for record in records:
@@ -305,16 +310,28 @@ class Core:
                     personal_status.initialize(item)
                 old_status = item["status"]
                 protected = source.startswith('gmail:') and item.get('mail_review', {}).get('state') == 'confirmed'
+                owner = item.get("owner_set") or {}
                 if previous:
                     for field in ("title", "course", "kind", "weight_pct"):
-                        if field in normalized and not (protected and field in {'title', 'course'}):
+                        if field in normalized and not (protected and field in {'title', 'course'}) and field not in owner:
                             item[field] = normalized[field]
                 due = normalized.get("due_at")
                 existing_evidence = [e for e in item["evidence"] if not (e["source"] == source and e["source_id"] == sid)]
+                school_before = json.loads(previous["document"]).get("due_at") if previous else None
+                open_date = not new and db.execute("SELECT 1 FROM conflicts WHERE item_id=? AND kind='source_date' AND state='open'",
+                                                   (item["id"],)).fetchone()
                 if not new and "due_at" in normalized and due != item["source_due_at"]:
-                    if protected:
+                    if "source_due_at" in owner:
+                        # The owner's date stands; only a real change at the school is worth asking about.
+                        if due and due != school_before:
+                            self._conflict(db, 'source_date', item['id'], {'current': item['source_due_at'], 'incoming': due, 'source': source, 'source_id': sid})
+                            item['review_state'] = 'conflict'
+                    elif protected or (open_date and due):
+                        # An open question is answered by the owner, not by the next sync.
                         self._conflict(db, 'source_date', item['id'], {'current': item['source_due_at'], 'incoming': due, 'source': source, 'source_id': sid})
                         item['review_state'] = 'conflict'
+                    elif open_date:
+                        pass
                     elif previous and len(existing_evidence) == 0:
                         item["source_due_at"] = due
                     elif due and item["source_due_at"]:
@@ -344,7 +361,8 @@ class Core:
                 db.execute("INSERT OR REPLACE INTO source_records VALUES(?,?,?,?)", (source, sid, item["id"], dumps(normalized)))
                 self.audit(db, "source:" + source, "item.ingest", item["id"], {"source_id": sid, "version": item["version"]})
                 out.append(item)
-        self.source_health(source, True, detail={"records": len(records)})
+        if healthy:
+            self.source_health(source, True, detail={"records": len(records)})
         return out
 
     def _adopt_legacy_identity(self, db, source, sid, previous, legacy):
@@ -512,8 +530,13 @@ class Core:
             detail = json.loads(row["document"])
             old_due = item["source_due_at"]
             if row["kind"] == "source_date":
-                if choice == "remote":
+                owner = dict(item.get("owner_set") or {})
+                if choice == "remote":  # the school's date from now on
                     item["source_due_at"] = iso(detail["incoming"])
+                    owner.pop("source_due_at", None)
+                else:  # keeping my date is a decision the next sync must respect
+                    owner["source_due_at"] = item["source_due_at"]
+                item["owner_set"] = owner
             elif row["kind"] in {"calendar_edit", "calendar_write"}:
                 event = detail.get("remote")
                 if not event:
