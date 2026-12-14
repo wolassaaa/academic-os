@@ -502,3 +502,16 @@ def test_login_callback_must_match_this_login():
         module.decode_callback(f'moodlewatch://token={good}', site, 'another-passport')
     with pytest.raises(SystemExit):
         module.decode_callback('academicos://token=' + good, site, passport)
+
+
+def test_the_saved_token_file_is_readable_only_by_its_owner(tmp_path):
+    module = watch_module()
+    path = tmp_path / 'private' / 'config.json'
+    assert module.write_private(path, '{"token": "demo"}') is True
+    assert json.loads(path.read_text(encoding='utf-8')) == {'token': 'demo'}
+    if os.name == 'nt':
+        acl = subprocess.run(['icacls', str(path)], capture_output=True, text=True).stdout.replace(str(path), '')
+        entries = [line.strip() for line in acl.splitlines() if ':(' in line]
+        assert len(entries) == 1 and entries[0].endswith(':(F)')  # only the owner; nothing inherited from the folder
+    else:
+        assert path.stat().st_mode & 0o777 == 0o600

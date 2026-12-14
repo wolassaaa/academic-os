@@ -749,16 +749,35 @@ def login(args):
     token = decode_callback(uri, site, passport)
     info = Moodle(site, token).call('core_webservice_get_site_info')
     path = Path(args.config).expanduser() if args.config else home() / 'config.json'
-    path.write_text(json.dumps({'site': site, 'token': token, 'utc_offset': args.utc_offset}, indent=1), encoding='utf-8')
-    hint = f'icacls "{path}" /inheritance:r /grant:r "%USERNAME%:F"' if os.name == 'nt' else f'chmod 600 "{path}"'
-    if os.name != 'nt':
-        os.chmod(path, 0o600)
+    private = write_private(path, json.dumps({'site': site, 'token': token, 'utc_offset': args.utc_offset}, indent=1))
     print(f"已连上 {info.get('sitename', site)}（{info.get('fullname', '')}）。令牌已存到 {path}")
-    print(f'只让自己能读这个文件：{hint}')
+    if not private:
+        print(f'没能自动收紧这个文件的权限，请自己运行：icacls "{path}" /inheritance:r /grant:r "%USERNAME%:F"')
     print('下面这行是令牌，只显示这一次。把它放进 Agent 的凭据存储（Muse 的 Secure Credentials Store），名字叫 MOODLE_TOKEN；')
     print('不要贴到聊天、截图或 Git 里。以后不用了，去 Moodle 个人资料 → 安全密钥 页面撤销。')
     print(token)
     return 0
+
+
+def write_private(path, text):
+    """Write a file only its owner can read. True when that is ensured (POSIX mode 600, or icacls on Windows)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if os.name != 'nt':
+        handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # never readable by others, not even briefly
+        with os.fdopen(handle, 'w', encoding='utf-8') as out:
+            out.write(text)
+        os.chmod(path, 0o600)
+        return True
+    path.write_text(text, encoding='utf-8')
+    user = os.environ.get('USERNAME')
+    if not user:
+        return False
+    try:
+        done = subprocess.run(['icacls', str(path), '/inheritance:r', '/grant:r', f'{user}:F'],
+                              capture_output=True, timeout=30, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
 
 
 def callback(args):
