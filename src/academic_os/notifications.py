@@ -113,6 +113,7 @@ def reminder_body(item, hours, context, assumed_due=None):
 class Notifications:
     def __init__(self, core, senders=None):
         self.core, self.senders = core, senders or {}
+        self.started = datetime.now(timezone.utc)  # moodle_alert counts only reads attempted since then
 
     def queue(self, channel, document, key, item_id=None):
         if channel not in {"workbench", "feishu", "email"}:
@@ -269,7 +270,10 @@ class Notifications:
                 self.core.db.set_meta('source-incident:moodle', None)
             return
         last = row.get('last_success')
-        failing = row['status'] == 'error' and (not last or (datetime.now(timezone.utc) - datetime.fromisoformat(last)).total_seconds() >= MOODLE_ALERT_AFTER_SECONDS)
+        # Time switched off is not an outage: a failed read from before this start (the PC off overnight) waits for a
+        # read of this run, so a first read that works is not pushed as "failing" and then "recovered".
+        seen = datetime.fromisoformat(row['last_attempt']) >= self.started
+        failing = seen and row['status'] == 'error' and (not last or (datetime.now(timezone.utc) - datetime.fromisoformat(last)).total_seconds() >= MOODLE_ALERT_AFTER_SECONDS)
         if failing and not open_incident:
             incident = last or 'never'
             reason = MOODLE_REASONS.get(row.get('error') or '', row.get('error') or '未知')
@@ -282,7 +286,8 @@ class Notifications:
             for channel in channels:
                 self.queue(channel, document, f'source-failing:{channel}:moodle:{incident}')
             self.core.db.set_meta('source-incident:moodle', incident)
-        elif open_incident and row['status'] == 'ok':
+        elif open_incident and last and (open_incident == 'never' or datetime.fromisoformat(last) > datetime.fromisoformat(open_incident)):
+            # Read again since the outage began, also when the read is partial (status stays 'error' then).
             for channel in channels:
                 self.queue(channel, {'title': 'Moodle 已恢复读取', 'body': '学校作业和截止已重新同步。', 'kind': 'source'}, f'source-recovered:{channel}:moodle:{open_incident}')
             self.core.db.set_meta('source-incident:moodle', None)

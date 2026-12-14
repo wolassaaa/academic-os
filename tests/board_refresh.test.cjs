@@ -2,8 +2,12 @@ const assert=require('node:assert/strict'),path=require('node:path');
 const M=require(path.resolve(process.argv[2],'src/academic_os/web/board/board-model.js'));
 
 // A dead backend is shown as stale data with the time it stopped, never as a quiet empty week.
-assert.equal(M.staleStamp('2026-12-14T00:31:05+00:00','Asia/Hong_Kong'),'连不上 · 数据停在 08:31');
-assert.equal(M.staleStamp('2026-12-14T15:05:00+00:00','Asia/Hong_Kong'),'连不上 · 数据停在 23:05');
+const sameDay=new Date('2026-12-14T15:40:00+00:00');  // 23:40 in Hong Kong, the day the data stopped
+assert.equal(M.staleStamp('2026-12-14T00:31:05+00:00','Asia/Hong_Kong',sameDay),'连不上 · 数据停在 08:31');
+assert.equal(M.staleStamp('2026-12-14T15:05:00+00:00','Asia/Hong_Kong',sameDay),'连不上 · 数据停在 23:05');
+// A tab left open across days: data from an earlier day carries its date, so it never looks minutes old.
+assert.equal(M.staleStamp('2026-12-14T00:31:05+00:00','Asia/Hong_Kong',new Date('2026-12-15T00:40:00+00:00')),'连不上 · 数据停在 12/14 08:31');
+assert.equal(M.staleStamp('2026-12-14T15:05:00+00:00','Asia/Hong_Kong',new Date('2026-12-14T16:10:00+00:00')),'连不上 · 数据停在 12/14 23:05');
 assert.equal(M.staleStamp('not a date','Asia/Hong_Kong'),'连不上');
 assert.equal(M.staleStamp(null,'Asia/Hong_Kong'),'连不上');
 

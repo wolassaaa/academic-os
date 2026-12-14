@@ -60,8 +60,9 @@ def test_a_short_hiccup_is_not_pushed(tmp_path):
 
 def test_a_moodle_that_never_worked_is_pushed(tmp_path):
     core = hub(tmp_path)
+    notices = Notifications(core)  # the running service, then its first read fails
     core.source_health('moodle', False, 'moodle_unreadable')
-    Notifications(core).health_alerts()
+    notices.health_alerts()
     alerts = queued(core, 'source-failing:')
     assert len(alerts) == 1
     assert '从未' in json.loads(alerts[0]['document'])['body']
@@ -73,3 +74,47 @@ def test_a_disabled_moodle_is_not_pushed(tmp_path):
     core.source_health('moodle', False, 'moodle_unreadable')
     Notifications(core).health_alerts()
     assert queued(core, 'source-failing:') == []
+
+
+def partial_read(core):
+    # A snapshot with complete=False (one course's contents or a "warnings" reply): collect_moodle refreshes
+    # last_success, then marks the source as an error. For some accounts that is the normal state.
+    core.ingest('moodle', [])
+    core.source_health('moodle', False, 'moodle_incomplete_snapshot')
+
+
+def test_recovery_into_partial_reads_is_pushed_and_the_next_outage_too(tmp_path):
+    core = hub(tmp_path)
+    notices = Notifications(core)
+    partial_read(core)
+    notices.health_alerts()
+    assert queued(core, 'source-') == []
+    core.source_health('moodle', False, 'moodle_unreadable')  # token revoked
+    last_success(core, 3)
+    notices.health_alerts()
+    assert len(queued(core, 'source-failing:')) == 1
+    partial_read(core)  # token fixed: reads are partial again, as before
+    notices.health_alerts()
+    notices.health_alerts()
+    assert len(queued(core, 'source-recovered:')) == 1
+    core.source_health('moodle', False, 'moodle_unreadable')  # a second, separate outage
+    last_success(core, 4)
+    notices.health_alerts()
+    assert len(queued(core, 'source-failing:')) == 2
+
+
+def test_a_failed_read_from_before_this_start_is_not_pushed_at_start(tmp_path):
+    core = hub(tmp_path, feishu={'chat_id': 'chat'})
+    core.ingest('moodle', [])
+    core.source_health('moodle', False, 'RuntimeError')  # the last read before the PC was switched off overnight
+    last_success(core, 9)
+    notices = Notifications(core)  # the service starts again; its first round runs before any new read
+    notices.health_alerts()
+    assert queued(core, 'source-') == []
+    core.ingest('moodle', [])  # the first read of the morning works
+    notices.health_alerts()
+    assert queued(core, 'source-') == []
+    core.source_health('moodle', False, 'moodle_unreadable')  # a read that fails while running is still pushed
+    last_success(core, 3)
+    notices.health_alerts()
+    assert {a['channel'] for a in queued(core, 'source-failing:')} == {'workbench', 'feishu'}

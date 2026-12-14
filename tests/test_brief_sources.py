@@ -108,3 +108,17 @@ def test_confirmed_mail_date_without_time_is_listed_as_time_unknown(tmp_path):
     assert [(d['title'], d['due_at'], d['time_unknown'], d['hours_remaining']) for d in brief['due_72h']] == \
         [('Fictional form · deadline', None, True, 39.5)]
     assert '时间未知' in brief['text']
+
+
+def test_a_source_switched_off_in_settings_does_not_block_a_quiet_day(tmp_path):
+    mailbox = [{'id': 'fixture', 'username': 'student@example.invalid', 'host': 'imap.example.invalid', 'secret_ref': 'fixture-ref'}]
+    core = hub(tmp_path, moodle={'enabled': True}, imap_accounts=mailbox)
+    core.ingest('moodle', [])
+    with core.db.transaction() as db:  # Moodle was switched off two weeks ago; its health row is kept
+        db.execute("UPDATE sources SET last_success=? WHERE id='moodle'", ('2026-12-01T00:00:00+00:00',))
+    core.source_health('moodle', False, 'moodle_unreadable')
+    core = hub(tmp_path, moodle={'enabled': False}, imap_accounts=mailbox)
+    core.ingest('gmail:fixture', [])  # the only source in use reads fine
+    brief = morning_brief(core)
+    assert brief['health'] == '正常'
+    assert brief['text'].splitlines()[-1] == '今天没有学习块，72 小时内没有截止。'

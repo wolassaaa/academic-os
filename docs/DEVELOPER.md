@@ -22,7 +22,7 @@ Google 授权、Windows 服务的真实安装与重启、第二台电脑和公�
 
 ## 检查
 
-要跑的命令见仓库根目录的 [AGENTS.md](../AGENTS.md)，CI（`.github/workflows/ci.yml`）每次推送在 Windows 上跑同一套，另在 Ubuntu + Python 3.11 上只跑 `tests/test_moodle_watch.py`（脚本只用标准库）。工作台已冻结，Playwright 浏览器回归改成每周一次和手动触发（`workflow_dispatch`）。测试通过 `tests/conftest.py` 使用内存 keyring，子进程一碰 keyring 就报错，不会读写真实的 Windows 凭据管理器。以前写在文档里的规则（只绑 127.0.0.1、模型禁用、令牌默认权限、看板不用 CDN、vendor 哈希、换行符等）现在都是 `tests/test_repo_rules.py` 里的测试。
+要跑的命令见仓库根目录的 [AGENTS.md](../AGENTS.md)，CI（`.github/workflows/ci.yml`）每次推送在 Windows 上跑同一套，另在 Ubuntu + Python 3.11 上只跑 `tests/test_moodle_watch.py`（脚本只用标准库）。工作台已冻结，Playwright 浏览器回归改成每周一次和手动触发（`workflow_dispatch`）。测试通过 `tests/conftest.py` 使用内存 keyring，子进程一碰 keyring 就报错，不会读写真实的 Windows 凭据管理器。浏览器回归脚本是独立运行的，不经过 conftest，所以它们建工作台时都传入内存凭据（`tests/test_keyring_isolation.py` 检查这一点）。以前写在文档里的规则（只绑 127.0.0.1、模型禁用、令牌默认权限、看板不用 CDN、vendor 哈希、换行符等）现在都是 `tests/test_repo_rules.py` 里的测试。
 
 ## 常用 CLI
 

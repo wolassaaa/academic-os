@@ -25,3 +25,15 @@ def test_subprocesses_fail_loudly_instead_of_reaching_the_real_keyring():
     code = "import keyring; keyring.get_password('academic-os-v2', 'google-oauth-client')"
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
     assert done.returncode != 0 and "NoKeyringError" in done.stderr
+
+
+def test_standalone_browser_scripts_give_the_app_in_memory_secrets():
+    # The Playwright regressions run as plain scripts (CI's browser job, a developer's shell), outside pytest and
+    # this conftest. Built without its own connections, create_app reads academic-os-v2 from the real keyring.
+    import re
+    from pathlib import Path
+    scripts = [p for p in sorted(Path(__file__).parent.glob('*.py')) if not p.name.startswith(('test_', 'conftest'))]
+    calls = [(p.name, line.strip()) for p in scripts for line in p.read_text(encoding='utf-8').splitlines()
+             if re.search(r'create_app\(', line) and not line.lstrip().startswith(('from ', 'import '))]
+    assert len(calls) >= 9  # browser_check.py and the eight board_*browser scripts
+    assert [(name, line) for name, line in calls if 'connections=' not in line] == []

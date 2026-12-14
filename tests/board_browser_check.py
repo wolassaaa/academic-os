@@ -15,10 +15,12 @@ from playwright.sync_api import sync_playwright, expect
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from academic_os import api
+from academic_os.connections import Connections
 from academic_os.config import Settings
 from academic_os.core import Core, utcnow
 from academic_os.db import Database
 from academic_os.security import Auth
+from test_connections import MemorySecrets  # never the real Credential Manager: these scripts run outside pytest
 
 p = argparse.ArgumentParser()
 p.add_argument("--screenshots", type=Path, required=True)
@@ -33,7 +35,7 @@ def serve(core, remote):
         port = sock.getsockname()[1]
     server = uvicorn.Server(
         uvicorn.Config(
-            api.create_app(core, remote=remote),
+            api.create_app(core, remote=remote, connections=Connections(core, core.settings.data_dir / 'config.json', MemorySecrets())),
             host="127.0.0.1",
             port=port,
             log_level="error",

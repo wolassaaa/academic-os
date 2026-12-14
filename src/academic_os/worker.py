@@ -154,6 +154,8 @@ class Worker:
             try:
                 result["moodle"] = collect_moodle(self.core)
             except Exception as exc:
+                if getattr(self.core, 'stop_event', None) and self.core.stop_event.is_set():
+                    raise  # a service stop is not a failed read: the source keeps its last real state
                 self.core.source_health("moodle", False, type(exc).__name__)
                 result["moodle"] = {"error": type(exc).__name__}
         for account in self.core.settings.google_accounts if accounts is None else accounts:

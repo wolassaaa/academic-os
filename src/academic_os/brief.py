@@ -83,6 +83,13 @@ def configured_sources(settings):
     return (["moodle"] if settings.moodle.get("enabled") else []) + ["gmail:" + account for account in mail]
 
 
+def retired(source_id, settings):
+    """A Moodle or mail source the settings no longer read. Health rows are never pruned, so its old row stays; it
+    neither blocks a quiet day nor shows as failing or stale."""
+    return settings is not None and (source_id == "moodle" or source_id.startswith("gmail:")) \
+        and source_id not in configured_sources(settings)
+
+
 def label(source_id):
     return "Moodle" if source_id == "moodle" else source_id
 
@@ -102,11 +109,11 @@ def source_gap(health, settings=None):
     return "来源从未同步成功（" + "、".join(names[:3]) + ("等" if len(names) > 3 else "") + "），无法判断有没有截止", []
 
 
-def outdated(health):
+def outdated(health, settings=None):
     """Deadline sources that worked before but whose latest read failed or is out of date: a quiet day cannot be
     vouched for from them ("read failure is not no homework")."""
     return [s["id"] for s in health["sources"] if not s["id"].startswith(INTERNAL_SOURCES) and s.get("last_success")
-            and (s["status"] != "ok" or s["stale"])]
+            and (s["status"] != "ok" or s["stale"]) and not retired(s["id"], settings)]
 
 
 def listed(sources):
@@ -122,7 +129,7 @@ def health_line(health, settings=None):
             problems.append(f"{state['account_id']} 授权{'失效' if state['state'] == 'reauthorization_required' else '即将过期'}")
     blocking, never = source_gap(health, settings)
     failing = [] if blocking else [s["id"] for s in health["sources"] if not s["id"].startswith(INTERNAL_SOURCES)
-                                   and s.get("last_success") and s["status"] != "ok"]
+                                   and s.get("last_success") and s["status"] != "ok" and not retired(s["id"], settings)]
     if blocking:
         problems.append(blocking)
     elif never:
@@ -131,7 +138,7 @@ def health_line(health, settings=None):
         problems.append("读取失败：" + listed(failing))
     # Do not name the same source twice: one already reported above is left out of the stale list.
     told = {s["id"] for s in health["sources"] if not s["id"].startswith(INTERNAL_SOURCES)} if blocking else set(never) | set(failing)
-    stale = [s["id"] for s in health["sources"] if s["stale"] and s["id"] not in told]
+    stale = [s["id"] for s in health["sources"] if s["stale"] and s["id"] not in told and not retired(s["id"], settings)]
     if stale:
         problems.append("采集过期：" + "、".join(stale[:3]) + ("等" if len(stale) > 3 else ""))
     return "；".join(problems) if problems else "正常"
@@ -176,7 +183,7 @@ def morning_brief(core, now=None):
     state = core.health()
     health = health_line(state, core.settings)
     blocking, never = source_gap(state, core.settings)
-    unsure = never + outdated(state)
+    unsure = never + outdated(state, core.settings)
 
     def clock(value):
         return moment(value).astimezone(tz).strftime("%H:%M")

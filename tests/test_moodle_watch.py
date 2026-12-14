@@ -192,18 +192,26 @@ def test_check_in_window_is_not_a_change_and_done_timeline_items_are_not_removal
     assert done['changed'] is False and done['removed'] == [] and '消失' not in done['summary']
 
 
+def quiz_close_event(fake):
+    return {'id': 961, 'name': 'Week 5 quiz closes', 'modulename': 'quiz', 'instance': 21, 'eventtype': 'close',
+            'timesort': fake.quizzes[0]['timeclose'], 'url': 'https://demo.example/mod/quiz/view.php?id=201',
+            'course': {'id': 1, 'fullname': 'DEMO 2020'}, 'action': {'actionable': True}}
+
+
 @pytest.mark.parametrize('function,code', [('mod_quiz_get_quizzes_by_courses', 'dml_read_exception'),
                                            ('core_calendar_get_action_events_by_timesort', 'moodle_exception')])
 def test_a_part_that_fails_once_keeps_its_items(fake, tmp_path, function, code):
+    fake.events.append(quiz_close_event(fake))  # Moodle names the timeline event "<quiz> closes"
     run_script(['run'], fake, tmp_path)
     fake.errors[function] = code
     hiccup = last(run_script(['run'], fake, tmp_path))
     assert hiccup['ok'] and hiccup['changed'] is False and hiccup['removed'] == [] and '消失' not in hiccup['summary']
+    assert hiccup['updated'] == [] and hiccup['notify'] is False  # the quiz keeps its own title, not the event's
     assert {'quiz:201', 'forum:301'} <= {i['id'] for i in hiccup['upcoming']}
     assert hiccup['warnings'] == [f'{function}:{code}']
     del fake.errors[function]
     back = last(run_script(['run'], fake, tmp_path))
-    assert back['added'] == [] and back['changed'] is False
+    assert back['added'] == [] and back['changed'] is False and back['notify'] is False
 
 
 def test_an_ended_course_is_still_watched_and_old_deadlines_drop_silently(fake, tmp_path):
@@ -284,10 +292,58 @@ def test_only_course_api_items_can_disappear():
 def test_a_course_warning_keeps_that_courses_items(fake, tmp_path):
     run_script(['run'], fake, tmp_path)
     fake.assign_warnings = [{'item': 'course', 'itemid': 1, 'warningcode': '1', 'message': 'No access rights in module context'}]
+    saved = list(fake.assignments)
     fake.assignments.clear()
     result = last(run_script(['run'], fake, tmp_path))
     assert result['removed'] == [] and 'assign:101' in {i['id'] for i in result['upcoming']}
     assert 'mod_assign_get_assignments:course 1:1' in result['warnings']
+    # Also in the timeline ("Reading report is due"): the warning is not a change of title, nor is the recovery.
+    assert result['updated'] == [] and result['notify'] is False
+    fake.assign_warnings, fake.assignments[:] = [], saved
+    back = last(run_script(['run'], fake, tmp_path))
+    assert back['updated'] == [] and back['notify'] is False
+
+
+@pytest.mark.parametrize('broken', ['quiz_api', 'course_warning'])
+def test_an_item_that_left_a_complete_timeline_is_not_still_to_do(fake, tmp_path, broken):
+    # The course API could not be read this time (no quiz API at this school, or a warning for one course), but the
+    # timeline was read completely and no longer lists the item: it was finished or submitted. Its reminder must
+    # not say plainly "still to do"; the school's record is asked, or the reminder says it may not apply.
+    if broken == 'quiz_api':
+        fake.errors['mod_quiz_get_quizzes_by_courses'] = 'wsfunctionnotavailable'
+        fake.assignments.clear()
+        fake.events = [quiz_close_event(fake)]
+        due = fake.quizzes[0]['timeclose']
+    else:
+        fake.quizzes.clear()
+        fake.events = [fake.events[0]]
+        due = fake.assignments[0]['duedate']
+    run_script(['run', *at(due, 100)], fake, tmp_path)
+    fake.events = []
+    fake.quiz_finished.add(21)
+    fake.submitted.add(11)
+    if broken == 'course_warning':
+        fake.assign_warnings = [{'item': 'course', 'itemid': 1, 'warningcode': '1', 'message': 'No access rights'}]
+        fake.assignments.clear()
+    for hours in (20, 2, -5):
+        result = last(run_script(['run', '--remind', '72,24,3,0', *at(due, hours)], fake, tmp_path))
+        assert [r for r in result['reminders'] if r['basis'] == 'known'] == []
+        assert all('如果已经交了' in line for line in result['summary'].splitlines() if line.startswith('提醒'))
+
+
+def test_an_expected_completion_date_never_adds_a_deadline_next_to_a_workshops_own(fake, tmp_path):
+    now = int(time.time())
+    fake.quizzes.clear()
+    fake.assignments.clear()
+    workshop = {'modulename': 'workshop', 'instance': 5, 'url': 'https://demo.example/mod/workshop/view.php?id=501',
+                'course': {'id': 2, 'fullname': 'DEMO 3030'}, 'action': {'actionable': True}}
+    fake.events = [dict(workshop, id=950, name='Peer review submission closes', eventtype='closesubmission', timesort=now + 6 * DAY),
+                   dict(workshop, id=951, name='Peer review assessment closes', eventtype='closeassessment', timesort=now + 10 * DAY),
+                   dict(workshop, id=952, name='Peer review should be completed', eventtype='expectcompletionon', timesort=now + 4 * DAY)]
+    first = last(run_script(['run', '--now', str(now)], fake, tmp_path))
+    assert {i['id'] for i in first['upcoming']} == {'workshop:501:closesubmission', 'workshop:501:closeassessment'}
+    result = last(run_script(['run', '--now', str(now + 4 * DAY - 20 * 3600)], fake, tmp_path))
+    assert reminder_ids(result) == [('workshop:501:closesubmission', 72)]
 
 
 def test_timeline_is_read_page_by_page(fake, tmp_path):
@@ -437,7 +493,10 @@ def test_an_item_hidden_for_a_while_does_not_repeat_a_tier(fake, tmp_path):
 
 
 @pytest.mark.parametrize('setting,value,text', [('MOODLE_SITE', 'http://school.example.edu', 'https://'),
-                                                ('MOODLE_UTC_OFFSET', '8 hours', '+08:00')])
+                                                ('MOODLE_UTC_OFFSET', '8 hours', '+08:00'),
+                                                ('MOODLE_UTC_OFFSET', '+80', '+08:00'),
+                                                ('MOODLE_UTC_OFFSET', '+24:00', '+08:00'),
+                                                ('MOODLE_UTC_OFFSET', '+08:60', '+08:00')])
 def test_quiet_mode_tells_a_settings_mistake_like_any_other_error(fake, tmp_path, setting, value, text):
     now = int(time.time())
     first = run_script(['run', '--quiet', '--now', str(now)], fake, tmp_path, **{setting: value})
@@ -446,6 +505,19 @@ def test_quiet_mode_tells_a_settings_mistake_like_any_other_error(fake, tmp_path
     assert again.returncode == 0 and again.stdout == '' and again.stderr == ''  # told once a day
     loud = run_script(['run', '--now', str(now + 7200)], fake, tmp_path, **{setting: value})
     assert loud.returncode == 2 and last(loud)['ok'] is False and loud.stderr == ''
+
+
+@pytest.mark.parametrize('remind', ['72,-1', '72,24h'])
+def test_quiet_mode_tells_a_bad_remind_value_and_keeps_reminding(fake, tmp_path, remind):
+    due = fake.assignments[0]['duedate']
+    fake.quizzes.clear()
+    fake.events = [fake.events[0]]
+    run_script(['run', *at(due, 100)], fake, tmp_path)
+    told = run_script(['run', '--quiet', '--remind', remind, *at(due, 20)], fake, tmp_path)
+    assert told.returncode == 0 and told.stderr == ''
+    assert '--remind' in told.stdout and 'Reading report' in told.stdout  # default tiers from the last good read
+    again = run_script(['run', '--quiet', '--remind', remind, *at(due, 19)], fake, tmp_path)
+    assert again.returncode == 0 and again.stdout == '' and again.stderr == ''  # told once a day
 
 
 def test_a_failed_print_does_not_lose_the_news(fake, tmp_path, monkeypatch, capsys):

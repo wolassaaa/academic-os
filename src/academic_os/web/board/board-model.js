@@ -96,7 +96,13 @@
     return {blocks,total:blocks.length,remaining:blocks.filter(b=>b.state!=='done').length,next};
   }
   // Board status helpers: a dead backend shows when its data stopped; no session is not an expired one.
-  function staleStamp(readAt,timezone){const d=validDate(readAt);return d?'连不上 · 数据停在 '+new Intl.DateTimeFormat('zh-CN',{timeZone:timezone,hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(d):'连不上';}
+  // Data from an earlier local day carries its date (a tab left open overnight), so it never looks minutes old.
+  function staleStamp(readAt,timezone,now=new Date()){
+    const d=validDate(readAt);if(!d)return '连不上';
+    const format=options=>new Intl.DateTimeFormat('zh-CN',{timeZone:timezone,...options}).format;
+    const day=format({year:'numeric',month:'numeric',day:'numeric'}),date=day(d)===day(now)?'':format({month:'numeric',day:'numeric'})(d)+' ';
+    return '连不上 · 数据停在 '+date+format({hour:'2-digit',minute:'2-digit',hourCycle:'h23'})(d);
+  }
   function authNotice(code,hadSession){return code==='setup'?'先在工作台初始化账户。':hadSession?'登录已过期，请重新登录。':'请先登录。';}
   // Same shape the workbench accepts as next= (app.js nextPage); anything else falls back to the board.
   function loginHref(pathname,search){

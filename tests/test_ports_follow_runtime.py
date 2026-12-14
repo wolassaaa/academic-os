@@ -7,7 +7,6 @@ import json
 from urllib.parse import parse_qs, urlparse
 
 import httpx
-import pytest
 
 from academic_os import portable
 from academic_os.config import Settings
@@ -69,21 +68,57 @@ def test_moodle_callback_reaches_the_actual_workbench_port(tmp_path, monkeypatch
     assert report['error_code'] == 'local_backend_unavailable'
 
 
-def test_local_mcp_reaches_the_actual_workbench_port(tmp_path, monkeypatch):
-    from academic_os import mcp
-    for name in ('ACADEMIC_OS_URL', 'ACADEMIC_OS_TOKEN_REF', 'ACADEMIC_OS_TOKEN'):
-        monkeypatch.delenv(name, raising=False)
-    config = configured(tmp_path)
-    monkeypatch.setattr(portable, 'running_instance', lambda path: {'port': ACTUAL, 'dashboard_port': None, 'agent_gateway_port': None})
+def listener():
+    """A local HTTP server on a free port that records (path, Authorization) of every request."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     seen = []
 
-    class Started(Exception):
-        pass
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append((self.path, self.headers.get('Authorization')))
+            body = b'{"ok": true}'
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
 
-    def proxy(base_url, token):
-        seen.append(base_url)
-        raise Started
-    monkeypatch.setattr(mcp, 'APIProxy', proxy)
-    with pytest.raises(Started):
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, seen
+
+
+def test_local_mcp_reaches_the_actual_workbench_port_and_never_another_program(tmp_path, monkeypatch):
+    from academic_os import mcp
+    for name in ('ACADEMIC_OS_URL', 'ACADEMIC_OS_TOKEN_REF'):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv('ACADEMIC_OS_TOKEN', 'SYNTHETIC-AGENT-TOKEN')
+    foreign, foreign_seen = listener()  # another program owns the configured port
+    backend, backend_seen = listener()
+    config = tmp_path / 'config.json'
+    Settings(data_dir=tmp_path / 'data', port=foreign.server_address[1]).save(config)
+    instance = {}
+    monkeypatch.setattr(portable, 'running_instance', lambda path, **_: instance.get('now'))
+    answers = []
+
+    class Session:  # stands in for the stdio MCP session: the agent calls tools while the backend comes and goes
+        def __init__(self, proxy, allow_confirm=False):
+            self.proxy = proxy
+
+        def run(self, transport):
+            answers.append(self.proxy.request('GET', '/health'))  # MCP started before the backend
+            instance['now'] = {'port': backend.server_address[1], 'dashboard_port': None, 'agent_gateway_port': None}
+            answers.append(self.proxy.request('GET', '/health'))  # the desktop backend is up on a temporary port
+    monkeypatch.setattr(mcp, 'build_server', Session)
+    try:
         mcp.main(['--config', str(config)])
-    assert seen == [f'http://127.0.0.1:{ACTUAL}']
+    finally:
+        foreign.shutdown()
+        backend.shutdown()
+    assert answers == [{'error': 'management_api_unreachable'}, {'ok': True}]
+    assert foreign_seen == []
+    assert backend_seen == [('/api/v1/health', 'Bearer SYNTHETIC-AGENT-TOKEN')]

@@ -124,3 +124,22 @@ def test_locked_export_file_does_not_stop_the_worker(tmp_path, monkeypatch):
         stop.set()
         thread.join(15)
     assert not thread.is_alive() and not failures
+
+
+def test_a_moodle_read_cancelled_by_a_service_stop_is_not_a_failed_read(tmp_path, monkeypatch):
+    settings = Settings(data_dir=tmp_path, secure_cookies=False, moodle={'enabled': True})
+    core = Core(Database(settings.database_path), settings)
+    core.ingest('moodle', [])
+    core.stop_event = threading.Event()
+
+    def stopped_mid_read(core):
+        core.stop_event.set()
+        raise RuntimeError('moodle_collection_cancelled')
+
+    monkeypatch.setattr('academic_os.worker.collect_moodle', stopped_mid_read)
+    try:
+        Worker(core, handlers={}).collect({}, [], [])
+    except RuntimeError:
+        pass
+    row = next(s for s in core.health()['sources'] if s['id'] == 'moodle')
+    assert row['status'] == 'ok' and row['error'] is None

@@ -278,7 +278,9 @@ globalThis.AcademicBoardStart=async function(provided){
     unique=new Map(courseItems().map(i=>[M.courseKey(i),M.courseName(i)]));
     courseSelect.replaceChildren();for(const [key,name] of [['all','全部课程'],...unique]){const option=el('option','',name);option.value=key;courseSelect.append(option);}
     if(!unique.has(state.course))state.course='all';courseSelect.value=state.course;
-    if(state.range!=='custom')Object.assign(state,M.rangeDates(state.range,now,timezone,semester));syncDateControls();
+    // A redraw (the background re-read) keeps dates the owner picked but has not applied yet.
+    const picking=from.value!==state.startDate||to.value!==state.endDate;
+    if(state.range!=='custom')Object.assign(state,M.rangeDates(state.range,now,timezone,semester));if(!picking)syncDateControls();
     time=M.timeProgress(now,timezone,semester);timeStrip.replaceChildren(progressBar('本周时间',time.week.percent,time.week.startDate.slice(5)+' — '+time.week.endDate.slice(5),'week-progress'),el('div','context-progress muted','学期未设置'));
     refreshChrome();render();renderUrgency();renderDetail();globalThis.AcademicMotion?.progress(timeStrip);
   };

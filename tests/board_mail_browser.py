@@ -19,9 +19,11 @@ args = p.parse_args()
 args.screenshots.mkdir(parents=True, exist_ok=True)
 sys.path.insert(0, str(args.source_root / "src"))
 from academic_os.api import create_app  # noqa: E402
+from academic_os.connections import Connections  # noqa: E402
 from academic_os.db import dumps  # noqa: E402
 from academic_os.security import Auth  # noqa: E402
 from test_mail_triage import hub, mail, candidate  # noqa: E402
+from test_connections import MemorySecrets  # noqa: E402  # never the real Credential Manager: these scripts run outside pytest
 
 
 def serve(core, remote=False):
@@ -29,7 +31,7 @@ def serve(core, remote=False):
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     server = uvicorn.Server(
-        uvicorn.Config(create_app(core, remote=remote), host="127.0.0.1", port=port, log_level="error")
+        uvicorn.Config(create_app(core, remote=remote, connections=Connections(core, core.settings.data_dir / 'config.json', MemorySecrets())), host="127.0.0.1", port=port, log_level="error")
     )
 
     def runner():

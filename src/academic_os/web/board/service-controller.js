@@ -10,8 +10,10 @@
   const M=root.AcademicBoardModel;
   // Like the "now" page: re-read every 60 s while visible, and on focus / back online, so a dead backend shows.
   const POLL=60000,NUDGE=10000,REDRAW=600000;
-  let current=null,busy=false,signedIn=false,failures=0,lastAttempt=0,drawnAt=0;
-  const drawn=s=>JSON.stringify([s.items,s.focusPrefs,s.canComplete,s.canFocus,s.remote,s.remoteFull,s.timezone,s.username]);
+  // decisions counts owner decisions applied here: a background read that started before one is out of date.
+  let current=null,busy=false,signedIn=false,failures=0,lastAttempt=0,drawnAt=0,decisions=0;
+  // What the board draws from a read; health only through "has any source synced" (its no-source notice).
+  const drawn=s=>JSON.stringify([s.items,s.focusPrefs,s.canComplete,s.canFocus,s.remote,s.remoteFull,s.timezone,s.username,M.sourceCoverage(s.health)]);
   function showLogin(code){login.hidden=false;login.textContent=code==='setup'?'初始化工作台':'前往登录';login.href=code==='setup'?'/':M.loginHref(location.pathname,location.search);}
   function completionControls(ready){for(const b of document.querySelectorAll('[data-focus]'))b.disabled=!ready||b.dataset.allowed!=='true';for(const button of document.querySelectorAll('[data-completion],[data-reopen]'))button.disabled=!ready||button.dataset.allowed!=='true';}
   function el(tag,cls,value){const n=document.createElement(tag);if(cls)n.className=cls;if(value!=null)n.textContent=value;return n;}
@@ -55,9 +57,10 @@
       body.dataset.serviceState=current?'refreshing':'loading';text.textContent=current?'正在刷新，保留已读事项…':'正在读取正式事项…';
       completionControls(false);}
     try{
+      const seen=decisions;
       let s=await root.AcademicServiceAdapter.load();
-      // The owner started a decision meanwhile: keep the page as it is; the decision refreshes it.
-      if(silent&&(root.AcademicServiceMutationBusy||document.querySelector('dialog[open]')))return current;
+      // The owner made or started a decision meanwhile: this read may predate it, so keep the page as it is.
+      if(silent&&(seen!==decisions||root.AcademicServiceMutationBusy||document.querySelector('dialog[open]')))return current;
       if(!s.remote&&!s.focusPrefs&&current?.focusPrefs&&current.username===s.username)s={...s,focusPrefs:current.focusPrefs,focusUnavailable:true};
       const same=silent&&!!current&&drawn(s)===drawn(current)&&Date.now()-drawnAt<REDRAW;
       current=s;signedIn=true;failures=0;
@@ -100,9 +103,9 @@
   addEventListener('pageshow',event=>{if(event.persisted)poll(true);});
   root.AcademicServiceRefresh=()=>load().catch(()=>null);
   root.AcademicServiceCurrent=()=>current;
-  root.AcademicServiceApplyFocus=focusPrefs=>{if(!current)return;current={...current,focusPrefs};root.AcademicBoardRefresh?.(current);};
+  root.AcademicServiceApplyFocus=focusPrefs=>{if(!current)return;decisions+=1;current={...current,focusPrefs};root.AcademicBoardRefresh?.(current);};
   root.AcademicServiceApplyReceipt=receipt=>{
-    if(!current)return;
+    if(!current)return;decisions+=1;
     current={...current,items:current.items.map(i=>i.id===receipt.id?{...i,...receipt}:i)};
     root.AcademicBoardRefresh?.(current);chrome(current);
   };

@@ -607,7 +607,8 @@ async function boot() {try{state.session=await api('/session');if(state.session.
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh(true);});
 setInterval(()=>{if(!document.hidden)refresh(true);},30000);
 window.addEventListener('online',()=>refresh(true));
-window.addEventListener('offline',()=>{state.offline=true;renderPage();});
+// Like a timed refresh: never wipe what the owner typed but has not saved, or is typing; just mark the connection.
+window.addEventListener('offline',()=>{state.offline=true;if(dialog.open||state.unsaved||['INPUT','SELECT','TEXTAREA'].includes(document.activeElement?.tagName))updateConnection();else renderPage();});
 boot();
 
 

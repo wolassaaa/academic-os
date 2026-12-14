@@ -18,17 +18,19 @@ args = p.parse_args()
 args.screenshots.mkdir(parents=True, exist_ok=True)
 sys.path.insert(0, str(args.source_root / 'src'))
 from academic_os.api import create_app  # noqa: E402
+from academic_os.connections import Connections  # noqa: E402
 from academic_os.config import Settings  # noqa: E402
 from academic_os.core import Core  # noqa: E402
 from academic_os.db import Database  # noqa: E402
 from academic_os.security import Auth  # noqa: E402
+from test_connections import MemorySecrets  # noqa: E402  # never the real Credential Manager: these scripts run outside pytest
 
 
 def serve(core, remote=False):
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(create_app(core, remote=remote), host='127.0.0.1', port=port, log_level='error'))
+    server = uvicorn.Server(uvicorn.Config(create_app(core, remote=remote, connections=Connections(core, core.settings.data_dir / 'config.json', MemorySecrets())), host='127.0.0.1', port=port, log_level='error'))
     def runner():
         with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as loop:
             loop.run(server.serve())
@@ -87,6 +89,11 @@ with tempfile.TemporaryDirectory(prefix='board-history-') as directory:
                 expect(page.get_by_label('历史状态')).to_have_value('pending-submission')
                 expect(page.get_by_role('searchbox', name='搜索任务或课程')).to_have_value(title)
                 expect(page.get_by_label('开始日期')).to_have_value('2026-12-20')
+                # A redraw by the background re-read keeps a date picked but not applied yet.
+                page.get_by_label('开始日期').fill('2026-12-01')
+                page.evaluate('()=>AcademicBoardRefresh(AcademicServiceCurrent())')
+                expect(page.get_by_label('开始日期')).to_have_value('2026-12-01')
+                page.get_by_label('开始日期').fill('2026-12-20')
                 expect(page.get_by_label('筛选课程').locator('option:checked')).to_have_text('HISTORY101')
                 row = page.locator('.task-row').filter(has=page.get_by_role('link', name=title, exact=True))
                 expect(row).to_contain_text('已完成')

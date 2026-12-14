@@ -35,10 +35,10 @@ something to tell the owner (a change, a reminder, a new error, or a recovery). 
 hours; a temporary one (school site unreachable or a maintenance page, in any mix) only after it has lasted 3 hours.
 ``run --quiet`` prints only the Chinese text to tell and nothing otherwise (or --empty-output, e.g. NO_REPLY), never
 writes to stderr, and exits 0 for every known error, a settings mistake (no https site, bad utc_offset, broken
-config file) included: use it with schedulers that forward a script's output verbatim without a model (Hermes
-``--no-agent`` jobs, OpenClaw command payloads, plain cron plus a mailer). Running the file with no arguments is
-the same as ``run --quiet``. An unexpected internal error prints one fixed line and exits 3; details go to
-moodle-watch-error.log next to the state file.
+config file, bad --remind) included: use it with schedulers that forward a script's output verbatim without a
+model (Hermes ``--no-agent`` jobs, OpenClaw command payloads, plain cron plus a mailer). Running the file with no
+arguments is the same as ``run --quiet``. An unexpected internal error prints one fixed line and exits 3; details go
+to moodle-watch-error.log next to the state file.
 
 Settings, first found wins for each value:
   site / token  environment MOODLE_SITE and MOODLE_TOKEN, then the JSON config file
@@ -91,6 +91,7 @@ ERRORS = {
     'bad_site': 'MOODLE_SITE 必须是完整的 https:// 学校站点地址，例如 https://school.example.edu',
     'bad_offset': 'utc_offset 写成 +08:00 这样的格式',
     'bad_config': '配置文件 config.json 不是有效的 JSON，请检查它的格式。',
+    'bad_remind': '--remind 写成 72,24,3 这样不小于 0 的小时数，0 表示截止后还没交时提醒一次。这次先按默认的 72,24,3 提醒。',
 }
 # Temporary problems are told only after they have lasted this long; everything else is told at once.
 TRANSIENT = {'unreachable', 'bad_response'}
@@ -160,7 +161,7 @@ def load_settings(config=None):
 
 def parse_offset(text):
     match = re.fullmatch(r'([+-])(\d{1,2}):?(\d{2})?', str(text).strip())
-    if not match:
+    if not match or int(match.group(2)) > 23 or int(match.group(3) or 0) > 59:
         raise BadSetting('bad_offset')
     sign = -1 if match.group(1) == '-' else 1
     return timezone(sign * timedelta(hours=int(match.group(2)), minutes=int(match.group(3) or 0)))
@@ -303,6 +304,8 @@ def collect(client, site, now, days):
         if eventtype.startswith(OPEN_EVENTS) or eventtype in GRADER_EVENTS:
             continue
         module, cmid = e.get('modulename') or 'event', cmid_from(e.get('url'))
+        if cmid and eventtype not in MAIN_EVENTS | OWN_EVENTS and any(f'{module}:{cmid}:{t}' in items for t in OWN_EVENTS):
+            continue  # e.g. a workshop's "expect completed on": its own deadlines are already items
         key = f"event:{e['id']}" if not cmid else f'{module}:{cmid}:{eventtype}' if eventtype in OWN_EVENTS else f'{module}:{cmid}'
         known = items.get(key, {})
         course = e.get('course') or {}
@@ -330,13 +333,19 @@ def removable(key):
 
 
 def keep_unread(old, items, failed, failed_courses, now_ts):
-    """Carry over what a failed part would have reported, so a hiccup is neither "gone" nor "new"."""
+    """Carry over what a failed part would have reported, so a hiccup is neither "gone" nor "new" nor "changed"."""
     for key, item in old.items():
-        if key in items or aged(item, now_ts):
+        if aged(item, now_ts):
             continue
-        if (removable(key) and item.get('course') in failed_courses) or \
-                ('quiz' in failed and removable(key) and key.startswith('quiz:')) or ('timeline' in failed and not removable(key)):
+        unread = removable(key) and (item.get('course') in failed_courses or ('quiz' in failed and key.startswith('quiz:')))
+        if key in items:
+            if unread and item.get('instance'):  # read from the course API last time; this time only the timeline
+                items[key] = dict(item, todo=items[key]['todo'])  # has it, under the event's name ("... closes")
+            continue
+        if unread or ('timeline' in failed and not removable(key)):
             items[key] = dict(item)
+            if unread and 'timeline' not in failed:
+                items[key]['todo'] = False  # the timeline was read completely and no longer lists it
     if 'timeline' in failed:  # "still to do" is unknown: keep what the last good read said
         for key, item in items.items():
             if key in old:
@@ -378,9 +387,9 @@ def parse_tiers(text):
     try:
         tiers = sorted({int(part) for part in str(text).split(',') if part.strip()}, reverse=True)
     except ValueError:
-        raise SystemExit('--remind 写成 72,24,3 这样的小时数，0 表示截止后还没交时提醒一次') from None
+        raise BadSetting('bad_remind') from None
     if any(t < 0 for t in tiers):
-        raise SystemExit('--remind 的小时数不能是负数')
+        raise BadSetting('bad_remind')
     return tiers
 
 
@@ -618,7 +627,10 @@ def run(args):
 
 def watch(args, site, token, tz, state_path, problem=None):
     now = datetime.fromtimestamp(args.now, timezone.utc) if args.now is not None else datetime.now(timezone.utc)
-    tiers = parse_tiers(args.remind)
+    try:
+        tiers = parse_tiers(args.remind)
+    except BadSetting as bad:  # told like a settings mistake; reminders go on with the default tiers
+        tiers, problem = parse_tiers(DEFAULT_TIERS), problem or bad.error
     warnings = []
     state = read_state(state_path, warnings)
     days = max(args.days, -(-max(tiers or [0]) // 24))  # the timeline must cover the widest reminder tier
