@@ -10,7 +10,20 @@ Commands
           mobile-app token. Windows registers a temporary ``moodlewatch://`` handler; elsewhere use --paste.
   check   call core_webservice_get_site_info once and report the site and course count.
   run     read courses, assignments, quizzes and the "needs action" timeline, compare with the previous run and
-          print what was added, changed or removed plus what is due in the next --days days.
+          print what was added, changed or removed, the deadline reminders that are due now, and what is due in
+          the next --days days.
+
+Reminders (run --remind, default 72,24,3 hours; add 0 for one "past due, still to do" note): each item gets each
+tier at most once per due date, an extension starts the ladder again, and an item that has left Moodle's "needs
+action" timeline (submitted, attempted, done) gets none. When the timeline cannot be read, reminders still go out
+with a note, because a missed deadline costs more than an extra message. After a computer was off, only the
+current tier is sent, never a burst of old ones. All of this lives in the state file, not in an agent's memory.
+
+Output: the last line of check and run is one JSON object (except run --quiet). ``notify`` says whether there is something to
+tell the owner (a change, a reminder, a new error, or a recovery). The same error is told once per 24 hours.
+``run --quiet`` prints only the Chinese text to tell and nothing otherwise, and always exits 0: use it with
+schedulers that forward a script's output verbatim without a model (Hermes ``--no-agent`` jobs, OpenClaw command
+payloads, plain cron plus a mailer). Running the file with no arguments is the same as ``run --quiet``.
 
 Settings, first found wins for each value:
   site / token  environment MOODLE_SITE and MOODLE_TOKEN, then the JSON config file
@@ -21,7 +34,7 @@ Settings, first found wins for each value:
 Only the read-only web-service functions in READ_ONLY are ever called. The token itself is a full Moodle app
 token, so keep it in a credential store, never in chat or Git, and revoke it from Moodle's "Security keys" page
 when you stop. The token is sent only in the POST body; it is never printed by run/check, logged, or stored in
-the state file. The last line printed by check and run is always one JSON object.
+the state file.
 """
 from __future__ import annotations
 
@@ -57,8 +70,17 @@ ERRORS = {
     'bad_response': '学校返回了无法识别的内容，可能是维护页或登录页。',
     'not_configured': '缺少 MOODLE_SITE 或 MOODLE_TOKEN。',
 }
-COMPARED = ('title', 'course', 'due', 'cutoff', 'todo')
+# "todo" is not compared: it flips when an item enters the timeline window or is submitted, neither is news.
+COMPARED = ('title', 'course', 'due', 'cutoff')
+# Only items read from the course APIs can "disappear"; timeline-only items leave the timeline when done or past.
+REMOVABLE = ('assign:', 'quiz:')
 WEEKDAYS = '一二三四五六日'
+STATE_VERSION = 2
+DEFAULT_TIERS = '72,24,3'
+TIMELINE_PAGE = 50
+TIMELINE_PAGES = 20
+ERROR_REPEAT_SECONDS = 86400
+OVERDUE_HOURS = 48  # tier 0 is sent only while the item is at most this late
 
 
 class MoodleError(RuntimeError):
@@ -158,7 +180,10 @@ def cmid_from(url):
 
 
 def collect(client, site, now, days):
-    """Return (items keyed by stable id, warnings). Items carry only what an agent needs to tell you."""
+    """Return (info, items keyed by stable id, warnings, failed parts, current course names).
+
+    Items carry only what an agent needs to tell you. ``failed`` holds "quiz" and/or "timeline" when that optional
+    part could not be read completely: its items are unknown this time, not gone, and ``todo`` is unknown too."""
     info = client.call('core_webservice_get_site_info')
     courses = client.call('core_enrol_get_users_courses', {'userid': info['userid']})
     stale = now.timestamp() - 30 * 86400
@@ -179,19 +204,35 @@ def collect(client, site, now, days):
             warnings.append(f'{function}:{error.code}')
             return None
 
-    ids = sorted(names)
+    ids, failed = sorted(names), set()
     if ids:
         for course in client.call('mod_assign_get_assignments', {'courseids': ids}).get('courses', []):
             for a in course.get('assignments', []):
                 put(f"assign:{a['cmid']}", kind='作业', title=a.get('name', ''), course=names.get(course['id'], course.get('fullname', '')),
                     due=a.get('duedate') or None, cutoff=a.get('cutoffdate') or None, url=f"{site}/mod/assign/view.php?id={a['cmid']}")
         quizzes = optional('mod_quiz_get_quizzes_by_courses', {'courseids': ids})
+        if quizzes is None:
+            failed.add('quiz')
         for q in (quizzes or {}).get('quizzes', []):
             put(f"quiz:{q['coursemodule']}", kind='测验', title=q.get('name', ''), course=names.get(q.get('course'), ''),
                 due=q.get('timeclose') or None, url=f"{site}/mod/quiz/view.php?id={q['coursemodule']}")
-    events = optional('core_calendar_get_action_events_by_timesort', {
-        'timesortfrom': int(now.timestamp()) - 14 * 86400, 'timesortto': int(now.timestamp()) + days * 86400, 'limitnum': 50})
-    for e in (events or {}).get('events', []):
+    events, after = [], None
+    window = {'timesortfrom': int(now.timestamp()) - 14 * 86400, 'timesortto': int(now.timestamp()) + days * 86400,
+              'limitnum': TIMELINE_PAGE}
+    for _ in range(TIMELINE_PAGES):
+        page = optional('core_calendar_get_action_events_by_timesort', dict(window, **({'aftereventid': after} if after else {})))
+        if page is None:
+            failed.add('timeline')
+            break
+        batch = page.get('events', [])
+        events += batch
+        if len(batch) < TIMELINE_PAGE:
+            break
+        after = batch[-1]['id']
+    else:
+        failed.add('timeline')
+        warnings.append('timeline:truncated')
+    for e in events:
         module, cmid = e.get('modulename') or 'event', cmid_from(e.get('url'))
         key = f'{module}:{cmid}' if cmid else f"event:{e['id']}"
         course = e.get('course') or {}
@@ -202,7 +243,21 @@ def collect(client, site, now, days):
         item['url'] = item.get('url') or ''
         item.setdefault('due', None)
         item.setdefault('cutoff', None)
-    return info, items, warnings
+    return info, items, warnings, failed, set(names.values())
+
+
+def keep_unread(old, items, failed, current_courses):
+    """Carry over what a failed optional part would have reported, so a hiccup is neither "gone" nor "new"."""
+    for key, item in old.items():
+        if key in items or item.get('course') not in current_courses:
+            continue
+        if ('quiz' in failed and key.startswith('quiz:')) or ('timeline' in failed and not key.startswith(REMOVABLE)):
+            items[key] = dict(item)
+    if 'timeline' in failed:  # "still to do" is unknown: show what the last good read said
+        for key, item in items.items():
+            if key in old:
+                item['todo'] = bool(old[key].get('todo'))
+    return items
 
 
 def when(ts, tz):
@@ -217,9 +272,10 @@ def describe(item, tz):
     return f"{item.get('course') or '未知课程'} · {item['title']}：{when(item.get('due'), tz)} 截止{mark}"
 
 
-def diff(old, new):
+def diff(old, new, current_courses):
+    """Added, changed and removed items. Only course-API items of a course you still take can be "removed"."""
     added = [new[k] for k in new if k not in old]
-    removed = [old[k] for k in old if k not in new]
+    removed = [old[k] for k in old if k not in new and k.startswith(REMOVABLE) and old[k].get('course') in current_courses]
     changed = []
     for key in new.keys() & old.keys():
         fields = [f for f in COMPARED if old[key].get(f) != new[key].get(f)]
@@ -229,8 +285,68 @@ def diff(old, new):
     return sorted(added, key=order), sorted(changed, key=order), sorted(removed, key=order)
 
 
-def summary(first, added, changed, removed, upcoming, tz, days):
+def parse_tiers(text):
+    try:
+        tiers = sorted({int(part) for part in str(text).split(',') if part.strip()}, reverse=True)
+    except ValueError:
+        raise SystemExit('--remind 写成 72,24,3 这样的小时数，0 表示截止后还没交时提醒一次') from None
+    if any(t < 0 for t in tiers):
+        raise SystemExit('--remind 的小时数不能是负数')
+    return tiers
+
+
+def reminders(items, reminded, now_ts, tiers, timeline_ok, baseline):
+    """Deadline reminders due now and the new reminder record.
+
+    The record maps item id -> {"due": due, "tiers": [sent tiers]}. A tier is sent once per due date; a new due date
+    starts over. Only the tightest tier already reached is sent, so a computer that was off sends one message, not a
+    burst. On a baseline run the reached tiers are recorded without a message (the baseline lists them anyway)."""
+    due_now, record = [], {}
+    for key, item in items.items():
+        due = item.get('due')
+        if not due:
+            continue
+        previous = reminded.get(key) or {}
+        sent = list(previous.get('tiers', [])) if previous.get('due') == due else []
+        record[key] = {'due': due, 'tiers': sent}
+        todo = bool(item.get('todo')) or not timeline_ok
+        hours = (due - now_ts) / 3600
+        if not todo or (hours < 0 and (0 not in tiers or hours < -OVERDUE_HOURS)):
+            continue
+        reached = [t for t in tiers if hours <= t and (t > 0 or hours < 0)]
+        if not reached:
+            continue
+        tier = min(reached)
+        if any(s <= tier for s in sent):
+            continue
+        record[key]['tiers'] = sorted(set(sent) | {tier}, reverse=True)
+        if not baseline:
+            due_now.append(dict(item, tier=tier, hours=round(hours, 1), status_known=timeline_ok))
+    due_now.sort(key=lambda i: (i['due'], i['id']))
+    return due_now, record
+
+
+def remaining(hours):
+    if hours < 0:
+        return f'已过截止 {max(1, round(-hours))} 小时，还没交（如果允许迟交，抓紧）'
+    if hours >= 48:
+        return f'还有约 {round(hours / 24)} 天'
+    if hours >= 1:
+        return f'还有约 {round(hours)} 小时'
+    return '不到 1 小时'
+
+
+def remind_line(item, tz):
+    note = '' if item['status_known'] else '（没能读到提交状态，如果已经交了请忽略）'
+    return f"提醒：{item.get('course') or '未知课程'} · {item['title']}：{when(item['due'], tz)} 截止，{remaining(item['hours'])}{note}"
+
+
+def summary(first, added, changed, removed, upcoming, due_now, recovered, tz, days, brief=False):
+    """Chinese text for the owner. ``brief`` (quiet mode) leaves out "no change" and, after the baseline, the list."""
     lines = []
+    if recovered:
+        lines.append(f"Moodle 已恢复正常读取。之前的问题（{recovered}）不用再处理。")
+    lines += [remind_line(i, tz) for i in due_now]
     if first:
         lines.append(f'第一次读取 Moodle：现在有 {len(upcoming)} 项在接下来 {days} 天内截止。')
     elif added or changed or removed:
@@ -241,45 +357,99 @@ def summary(first, added, changed, removed, upcoming, tz, days):
             note = f"（原来 {when(before['due'], tz)}）" if 'due' in i['changed'] else ''
             lines.append('改动：' + describe(i, tz) + note)
         lines += ['消失（可能被老师删除或隐藏）：' + describe(i, tz) for i in removed]
-    else:
+    elif not brief and not due_now and not recovered:
         lines.append('Moodle 没有变化。')
-    if upcoming:
+    if upcoming and (first or not brief):
         lines.append(f'接下来 {days} 天：')
         lines += ['- ' + describe(i, tz) for i in upcoming]
     return '\n'.join(lines)
 
 
+def read_state(path, warnings):
+    """The previous state, or {} for a missing file. An unreadable file is set aside, never fatal."""
+    if not path.is_file():
+        return {}
+    try:
+        state = json.loads(path.read_text(encoding='utf-8'))
+        if not isinstance(state, dict):
+            raise ValueError('state is not an object')
+        return state
+    except (ValueError, OSError):
+        stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+        os.replace(path, path.with_name(f'{path.name}.broken-{stamp}'))
+        warnings.append('state_reset')
+        return {}
+
+
+def write_state(path, state):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(path.name + '.tmp')
+    temp.write_text(json.dumps(dict(state, version=STATE_VERSION), ensure_ascii=False, indent=1), encoding='utf-8')
+    os.replace(temp, path)
+
+
+def emit(result, args):
+    if args.quiet:
+        if result.get('notify') and result.get('summary'):
+            print(result['summary'])
+        return 0
+    if args.format == 'text':
+        print(result['summary'])
+    print(json.dumps(result, ensure_ascii=False))
+    return 0 if result['ok'] else 2
+
+
 def run(args):
     site, token, tz = load_settings(args.config)
     state_path = Path(args.state).expanduser() if args.state else home() / 'state.json'
-    now = datetime.now(timezone.utc)
+    now = datetime.fromtimestamp(args.now, timezone.utc) if args.now is not None else datetime.now(timezone.utc)
+    tiers = parse_tiers(args.remind)
+    warnings = []
+    state = read_state(state_path, warnings)
+    days = max(args.days, -(-max(tiers or [0]) // 24))  # the timeline must cover the widest reminder tier
     try:
+        if not site:
+            raise MoodleError('not_configured')
         site = check_site(site)
-        _, items, warnings = collect(Moodle(site, token), site, now, args.days)
+        _, items, read_warnings, failed, current = collect(Moodle(site, token), site, now, days)
     except MoodleError as error:
-        return fail(error)
-    first = not state_path.is_file()
-    old = {} if first else json.loads(state_path.read_text(encoding='utf-8')).get('items', {})
-    added, changed, removed = diff(old, items)
+        return emit(failure(error, state, state_path, now), args)
+    warnings += read_warnings
+    first = 'checked_at' not in state
+    old = state.get('items', {})
+    items = keep_unread(old, items, failed, current)
+    timeline_ok = 'timeline' not in failed
+    added, changed, removed = ([], [], []) if first else diff(old, items, current)
+    due_now, record = reminders(items, state.get('reminded', {}), now.timestamp(), tiers, timeline_ok, baseline=first)
     horizon = now.timestamp() + args.days * 86400
     upcoming = sorted((i for i in items.values() if i.get('due') and now.timestamp() <= i['due'] <= horizon),
                       key=lambda i: (i['due'], i['id']))
-    state_path.parent.mkdir(parents=True, exist_ok=True)
-    temp = state_path.with_suffix('.tmp')
-    temp.write_text(json.dumps({'checked_at': int(now.timestamp()), 'items': items}, ensure_ascii=False, indent=1), encoding='utf-8')
-    os.replace(temp, state_path)
-    text = summary(first, added, changed, removed, upcoming, tz, args.days)
-    result = {'ok': True, 'first_run': first, 'changed': first or bool(added or changed or removed), 'summary': text,
-              'added': added, 'updated': changed, 'removed': removed, 'upcoming': upcoming, 'warnings': warnings}
-    if args.format == 'text':
-        print(text)
-    print(json.dumps(result, ensure_ascii=False))
-    return 0
+    recovered = (state.get('last_error') or {}).get('code')
+    write_state(state_path, {'checked_at': int(now.timestamp()), 'items': items, 'reminded': record})
+    changed_any = first or bool(added or changed or removed)
+    result = {'ok': True, 'first_run': first, 'changed': changed_any, 'notify': changed_any or bool(due_now or recovered),
+              'summary': summary(first, added, changed, removed, upcoming, due_now, recovered, tz, args.days, brief=args.quiet),
+              'reminders': due_now, 'recovered': recovered, 'added': added, 'updated': changed, 'removed': removed,
+              'upcoming': upcoming, 'warnings': warnings}
+    return emit(result, args)
+
+
+def failure(error, state, state_path, now):
+    """A failed read keeps the previous items untouched; the same error is told at most once per 24 hours."""
+    message = ERRORS.get(error.code, f'Moodle 返回错误 {error.code}。')
+    last = state.get('last_error') or {}
+    repeat = last.get('code') == error.code and now.timestamp() - last.get('notified_at', 0) < ERROR_REPEAT_SECONDS
+    notified_at = last.get('notified_at', 0) if repeat else int(now.timestamp())
+    write_state(state_path, dict(state, last_error={'code': error.code, 'since': last.get('since') if last.get('code') == error.code
+                                                    else int(now.timestamp()), 'notified_at': notified_at}))
+    return {'ok': False, 'changed': False, 'notify': not repeat, 'error': error.code, 'function': error.function,
+            'summary': message}
 
 
 def fail(error):
+    """One JSON line for check, which keeps no state."""
     message = ERRORS.get(error.code, f'Moodle 返回错误 {error.code}。')
-    print(json.dumps({'ok': False, 'changed': True, 'error': error.code, 'function': error.function,
+    print(json.dumps({'ok': False, 'changed': True, 'notify': True, 'error': error.code, 'function': error.function,
                       'summary': message}, ensure_ascii=False))
     return 2
 
@@ -394,6 +564,9 @@ def main(argv=None):
     p.add_argument('--state')
     p.add_argument('--days', type=int, default=14)
     p.add_argument('--format', choices=['json', 'text'], default='json')
+    p.add_argument('--remind', default=DEFAULT_TIERS, help='reminder tiers in hours before the due time, 0 = once after it')
+    p.add_argument('--quiet', action='store_true', help='print only the text to tell, nothing when there is nothing new')
+    p.add_argument('--now', type=float, help=argparse.SUPPRESS)  # tests: pretend it is this Unix time
     p.set_defaults(handler=run)
     p = sub.add_parser('check', help='test the site and token')
     p.add_argument('--config')
@@ -408,7 +581,9 @@ def main(argv=None):
     p.add_argument('uri')
     p.add_argument('--to', required=True)
     p.set_defaults(handler=callback)
-    args = parser.parse_args(argv)
+    argv = sys.argv[1:] if argv is None else argv
+    # Script-only schedulers (Hermes --no-agent) may not pass arguments: a bare run is "run --quiet".
+    args = parser.parse_args(argv or ['run', '--quiet'])
     return args.handler(args)
 
 
