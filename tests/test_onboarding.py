@@ -155,9 +155,10 @@ def test_desktop_runtime_selects_free_ports_and_publishes_verified_instance(tmp_
                 time.sleep(.05)
             if errors:
                 raise errors[0]
-            assert url == f'http://127.0.0.1:{settings.port}'
-            assert settings.port != occupied.getsockname()[1]
-            assert Settings.load(config).port == settings.port
+            assert url == f"http://127.0.0.1:{service.ports['port']}"
+            assert service.ports['port'] != occupied.getsockname()[1]
+            # The fallback port is for this run only; config.json keeps the configured port.
+            assert Settings.load(config).port == settings.port == occupied.getsockname()[1]
             assert httpx.get(url + '/api/v1/instance', trust_env=False).status_code == 404
         finally:
             stop.set()

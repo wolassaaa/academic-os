@@ -127,6 +127,160 @@ def test_worker_crash_stops_servers_and_is_not_success(tmp_path, monkeypatch):
         runtime.Runtime(core).run(threading.Event())
 
 
+def distinct_ports(count=2):
+    ports = []
+    while len(ports) < count:
+        port = free_port()
+        if port not in ports:
+            ports.append(port)
+    return ports
+
+
+def run_in_thread(service, stop):
+    errors = []
+
+    def run():
+        try:
+            service.run(stop)
+        except Exception as exc:  # noqa: BLE001 - surfaced through the assertion
+            errors.append(exc)
+    thread = threading.Thread(target=run)
+    thread.start()
+    return thread, errors
+
+
+def test_restart_after_hard_kill_takes_over_the_stale_worker_lease(tmp_path):
+    runtime = module()
+    port, dashboard_port = distinct_ports()
+    settings = Settings(data_dir=tmp_path, port=port, dashboard_port=dashboard_port)
+    core = Core(Database(settings.database_path), settings)
+    # A hard kill or reboot leaves the dead worker's lease valid for lease_seconds (20 minutes).
+    with core.db.transaction() as db:
+        db.execute("INSERT INTO locks VALUES('active-worker','worker-killed',?)", (time.time() + settings.lease_seconds,))
+    stop = threading.Event()
+    thread, errors = run_in_thread(runtime.Runtime(core), stop)
+    try:
+        until = time.monotonic() + 15
+        while not core.health()['worker_online']:
+            assert not errors, errors
+            assert time.monotonic() < until, 'worker never started'
+            time.sleep(.05)
+        with core.db.connect() as db:
+            assert db.execute("SELECT owner FROM locks WHERE name='active-worker'").fetchone()[0] != 'worker-killed'
+    finally:
+        stop.set()
+        thread.join(30)
+    assert not thread.is_alive() and not errors
+
+
+def test_worker_failure_after_it_set_stop_is_still_a_failure(tmp_path, monkeypatch):
+    runtime = module()
+    port, dashboard_port = distinct_ports()
+    settings = Settings(data_dir=tmp_path, port=port, dashboard_port=dashboard_port)
+    core = Core(Database(settings.database_path), settings)
+
+    def crash(self, stop):
+        # The real Worker.run sets stop in its finally block before the exception leaves it.
+        stop.set()
+        time.sleep(.5)
+        raise PermissionError('synthetic export lock')
+    monkeypatch.setattr(runtime.Worker, 'run', crash)
+    with pytest.raises(RuntimeError, match='worker failed: PermissionError'):
+        runtime.Runtime(core).run(threading.Event())
+    assert not (tmp_path / 'runtime.json').exists()
+
+
+def test_desktop_fallback_moves_only_the_management_port_and_never_rewrites_config(tmp_path, monkeypatch):
+    import json
+    runtime = module()
+    from academic_os.portable import existing_instance_url
+    monkeypatch.setattr(runtime.Worker, 'run', lambda self, stop: stop.wait())
+    port, dashboard_port = distinct_ports()
+    config = tmp_path / 'config.json'
+    Settings(data_dir=tmp_path / 'data', port=port, dashboard_port=dashboard_port).save(config)
+    before = config.read_text(encoding='utf-8')
+    for occupied_port in (port, dashboard_port):
+        settings = Settings.load(config)
+        core = Core(Database(settings.database_path), settings)
+        service = runtime.Runtime(core, config, allow_port_fallback=True)
+        stop = threading.Event()
+        with socket.socket() as occupied:
+            occupied.bind(('127.0.0.1', occupied_port))
+            thread, errors = run_in_thread(service, stop)
+            try:
+                until = time.monotonic() + 15
+                while not service.ready.is_set():
+                    assert not errors, errors
+                    assert time.monotonic() < until, 'runtime never became ready'
+                    time.sleep(.05)
+                actual = json.loads((settings.data_dir / 'runtime.json').read_text(encoding='utf-8'))
+                if occupied_port == port:
+                    # Only the management port falls back; the read-only port stays where Tailscale points.
+                    assert actual['port'] not in {port, dashboard_port}
+                    assert actual['dashboard_port'] == dashboard_port
+                    assert service.unavailable == {}
+                    assert httpx.get(f'http://127.0.0.1:{dashboard_port}/api/v1/session', trust_env=False).status_code == 200
+                else:
+                    # A taken read-only port is reported, never moved.
+                    assert actual['port'] == port
+                    assert actual['dashboard_port'] is None
+                    assert service.unavailable == {'dashboard_port': dashboard_port}
+                    assert len(service.servers) == 1
+                assert service.ports == {'port': actual['port'], 'dashboard_port': actual['dashboard_port']}
+                assert existing_instance_url(config) == f"http://127.0.0.1:{actual['port']}"
+                assert httpx.get(f"http://127.0.0.1:{actual['port']}/api/v1/session", trust_env=False).status_code == 200
+                # The configured ports stay in memory too, so a later settings save cannot persist a fallback.
+                assert (core.settings.port, core.settings.dashboard_port) == (port, dashboard_port)
+            finally:
+                stop.set()
+                thread.join(30)
+            assert not thread.is_alive() and not errors
+        assert config.read_text(encoding='utf-8') == before
+
+
+def test_cli_and_service_keep_the_configured_read_only_port(tmp_path):
+    runtime = module()
+    port, dashboard_port = distinct_ports()
+    settings = Settings(data_dir=tmp_path, port=port, dashboard_port=dashboard_port)
+    core = Core(Database(settings.database_path), settings)
+    with socket.socket() as occupied:
+        occupied.bind(('127.0.0.1', dashboard_port))
+        with pytest.raises(OSError) as error:
+            runtime.Runtime(core).run(threading.Event())
+    assert error.value.aos_port == dashboard_port
+    assert core.db.get_meta('heartbeat') is None
+
+
+def test_cli_run_prints_the_actual_addresses(tmp_path, monkeypatch, capsys):
+    runtime = module()
+    from academic_os import cli
+    # The worker stops the runtime right away, as a clean Ctrl+C would.
+    monkeypatch.setattr(runtime.Worker, 'run', lambda self, stop: stop.set())
+    port, dashboard_port = distinct_ports()
+    config = tmp_path / 'config.json'
+    Settings(data_dir=tmp_path / 'data', port=port, dashboard_port=dashboard_port).save(config)
+    assert cli.main(['--config', str(config), 'run']) == 0
+    output = capsys.readouterr().out
+    assert f'http://127.0.0.1:{port}' in output
+    assert f'http://127.0.0.1:{dashboard_port}' in output
+
+
+def test_cli_run_exits_non_zero_when_the_worker_dies(tmp_path, monkeypatch, capsys):
+    runtime = module()
+    from academic_os import cli
+
+    def crash(self, stop):
+        stop.set()
+        time.sleep(.5)
+        raise PermissionError('synthetic export lock')
+    monkeypatch.setattr(runtime.Worker, 'run', crash)
+    port, dashboard_port = distinct_ports()
+    config = tmp_path / 'config.json'
+    Settings(data_dir=tmp_path / 'data', port=port, dashboard_port=dashboard_port).save(config)
+    assert cli.main(['--config', str(config), 'run']) == 1
+    assert 'worker failed' in capsys.readouterr().err
+
+
 def test_cli_initialization_prompts_for_password_and_defaults_shadow(tmp_path, monkeypatch):
     assert importlib.util.find_spec('academic_os.cli'), 'CLI implementation is missing'
     from academic_os import cli

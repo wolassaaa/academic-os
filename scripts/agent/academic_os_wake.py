@@ -10,8 +10,8 @@ Modes
   mail   (default) wake for newly collected mail, a new Google authorization problem, or when Academic OS
          became unreachable (reminded at most once per UNREACHABLE_REMIND_HOURS).
   brief  fetch ``morning_brief`` once a day; wake only when it has content (study blocks, deadlines within
-         72 hours, unanswered check-ins, mail to review or a health problem). The brief text and the blocks
-         to ask about are put in ``context``.
+         72 hours, work past due and not submitted, unanswered check-ins, mail to review or a health problem,
+         such as no source ever read). The brief text and the blocks to ask about are put in ``context``.
 
 Settings, first found wins for each value:
   url / token  environment ACADEMIC_OS_MCP_URL and ACADEMIC_OS_TOKEN, then the JSON config file
@@ -205,8 +205,9 @@ def decide_brief(url, token, state, now):
         return False, None  # already delivered today; a second scheduler tick must not push it twice
     state['brief_date'] = day
     missed = brief.get('missed_checkins') or []
-    content = brief.get('today_blocks') or brief.get('due_72h') or missed or brief.get('mail_pending') \
-        or (brief.get('health') not in (None, '正常'))
+    # Overdue work not yet submitted is content; so is any health problem, including "no source connected".
+    content = brief.get('today_blocks') or brief.get('due_72h') or brief.get('overdue') or missed \
+        or brief.get('mail_pending') or (brief.get('health') not in (None, '正常'))
     if not content:
         return False, None
     parts = ['把下面的学业早报原样发给我：', brief.get('text', '')]

@@ -32,8 +32,11 @@ def has_failure(value):
 
 
 class Worker:
-    def __init__(self, core, handlers=None):
+    def __init__(self, core, handlers=None, take_over_lease=False):
         self.core, self.owner = core, identifier("worker")
+        # Set only by a runtime that holds the per-data-directory instance lock: no other process can
+        # run a worker on this database then, so an unexpired foreign lease was left by a hard kill or reboot.
+        self.take_over_lease = take_over_lease
         self.notifications = Notifications(core)
         if handlers is None:
             self.notifications = Notifications(core, {'email': self.send_email, 'feishu': self.send_feishu})
@@ -90,7 +93,11 @@ class Worker:
         with self.core.db.transaction() as db:
             row = db.execute("SELECT * FROM locks WHERE name='active-worker'").fetchone()
             if row and row["owner"] != self.owner and row["expires_at"] > now:
-                return False
+                if not self.take_over_lease:
+                    return False
+                log.warning('taking over a worker lease left by a stopped process (%d s before it would expire)', int(row["expires_at"] - now))
+                # Jobs the dead worker was running are retried now instead of after their lease runs out.
+                db.execute("UPDATE jobs SET status='failed',lease_until=NULL,lease_token=NULL,error='interrupted' WHERE status='running' AND lease_token LIKE ?", (row["owner"] + ":%",))
             db.execute("INSERT OR REPLACE INTO locks VALUES('active-worker',?,?)", (self.owner, now + self.core.settings.lease_seconds))
             return True
 
@@ -147,6 +154,8 @@ class Worker:
             try:
                 result["moodle"] = collect_moodle(self.core)
             except Exception as exc:
+                if getattr(self.core, 'stop_event', None) and self.core.stop_event.is_set():
+                    raise  # a service stop is not a failed read: the source keeps its last real state
                 self.core.source_health("moodle", False, type(exc).__name__)
                 result["moodle"] = {"error": type(exc).__name__}
         for account in self.core.settings.google_accounts if accounts is None else accounts:
@@ -236,9 +245,13 @@ class Worker:
     def export_periodic(self, now=None):
         now = time.monotonic() if now is None else now
         if getattr(self, '_last_export', None) is None or now - self._last_export >= 60:
-            path = write_summary(self.core)
+            # A failed attempt also waits for the next round, so a locked file cannot flood the log.
             self._last_export = now
-            return path
+            try:
+                return write_summary(self.core)
+            except OSError as exc:
+                # latest.md may be held open by an editor, a sync client or an agent; keep the backend running.
+                log.warning('periodic export failed (%s); retrying in the next round', type(exc).__name__)
         return None
 
     def run(self, stop: threading.Event):

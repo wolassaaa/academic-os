@@ -18,6 +18,37 @@ def test_timeout_error_is_actionable_and_does_not_echo_request_secrets():
     assert 'private-token' not in message
 
 
+@pytest.mark.parametrize('error', [httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout, httpx.ProxyError, httpx.RemoteProtocolError])
+def test_school_site_errors_never_send_the_student_to_google(error):
+    request = httpx.Request('POST', 'https://moodle.example.test/webservice/rest/server.php')
+    message = connection_error_message(error('unreachable', request=request))
+    assert 'Google' not in message
+    assert '学校' in message
+
+
+def test_school_http_status_error_does_not_mention_google():
+    request = httpx.Request('POST', 'https://moodle.example.test/webservice/rest/server.php')
+    response = httpx.Response(502, request=request)
+    message = connection_error_message(httpx.HTTPStatusError('bad gateway', request=request, response=response))
+    assert 'Google' not in message and '学校' in message
+
+
+@pytest.mark.parametrize('url', ['https://oauth2.googleapis.com/token', 'https://accounts.google.com/.well-known/openid-configuration'])
+def test_google_errors_still_point_at_google(url):
+    message = connection_error_message(httpx.ConnectError('down', request=httpx.Request('GET', url)))
+    assert 'Google' in message
+
+
+def test_route_probe_failure_is_reported_as_google(monkeypatch):
+    from academic_os import network
+    network._routes.clear()
+    actual = httpx.Client
+    monkeypatch.setattr(network.httpx, 'Client', lambda **kw: actual(transport=httpx.MockTransport(lambda request: (_ for _ in ()).throw(httpx.ConnectError('offline', request=request)))))
+    with pytest.raises(httpx.ConnectError) as caught:
+        network.select_google_route([None])
+    assert 'Google' in connection_error_message(caught.value)
+
+
 def test_auto_selects_system_proxy_reprobes_after_system_change(monkeypatch):
     from academic_os import network
     network._routes.clear()

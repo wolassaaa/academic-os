@@ -31,21 +31,6 @@ def test_scoped_rules_do_not_spread_or_override_source_facts(tmp_path):
     assert source['classification']['trace']
 
 
-def test_ai_port_is_authenticated_disabled_and_does_not_mutate(tmp_path):
-    from test_api import clients
-    core, local, remote, headers = clients(tmp_path)
-    item = core.create_item({'title': 'project lecture'})
-    path = '/api/v1/items/' + item['id'] + '/classification/ai-preview'
-    assert local.get('/api/v1/classification/spec').status_code == 401
-    assert local.get('/api/v1/classification/spec', headers=headers).json()['enabled'] is False
-    before = core.get_item(item['id'])
-    response = local.post(path, json={'expected_version': item['version']}, headers=headers)
-    assert response.status_code == 200 and response.json()['status'] == 'disabled'
-    assert response.json()['proposals'] == []
-    assert core.get_item(item['id']) == before and core.list_jobs() == []
-    assert remote.post(path, json={'expected_version': item['version']}, headers=headers).status_code == 404
-
-
 def test_rule_changes_invalidate_derived_fingerprint_not_business_version(tmp_path):
     import pytest
     from academic_os.classification import ClassificationRules
@@ -75,7 +60,7 @@ def test_rule_write_is_owner_only_and_browser_csrf_protected(tmp_path):
     login = local.post('/api/v1/login', json={'username': 'owner', 'password': 'a-strong-password-123'})
     assert local.put('/api/v1/classification/rules', json=body).status_code == 403
     assert local.put('/api/v1/classification/rules', json=body, headers={'X-CSRF-Token': login.json()['csrf_token']}).status_code == 200
-    assert remote.get('/api/v1/classification/spec', headers=headers).status_code == 404
+    assert remote.get('/api/v1/classification/rules', headers=headers).status_code == 404
 
 
 def test_collector_unicode_output_survives_windows_console_encoding(monkeypatch):

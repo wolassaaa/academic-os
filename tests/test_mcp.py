@@ -35,7 +35,7 @@ def test_confirm_tool_requires_explicit_opt_in():
     mcp = module()
     server = mcp.build_server(mcp.APIProxy('http://127.0.0.1:8765', 'test-token'))
     names = {tool.name for tool in asyncio.run(server.list_tools())}
-    assert {'list_items', 'get_item', 'list_notifications', 'calendar_events', 'list_artifacts', 'model_spec', 'create_draft', 'sync', 'generate_plan'} <= names
+    assert {'list_items', 'get_item', 'list_notifications', 'calendar_events', 'list_artifacts', 'create_draft', 'sync', 'generate_plan'} <= names
     assert 'confirm_draft' not in names
     server = mcp.build_server(mcp.APIProxy('http://127.0.0.1:8765', 'test-token'), allow_confirm=True)
     assert 'confirm_draft' in {tool.name for tool in asyncio.run(server.list_tools())}
@@ -60,23 +60,26 @@ def test_real_official_stdio_handshake_and_tool_call():
             result = await session.call_tool('health', {})
             assert 'management_api_unreachable' in result.content[0].text
     asyncio.run(check())
-def test_mcp_uses_actual_port_from_portable_config(tmp_path, monkeypatch):
-    from academic_os import mcp
+def test_mcp_uses_the_configured_port_only_once_an_instance_there_proves_itself(tmp_path, monkeypatch):
+    from academic_os import mcp, portable
     from academic_os.config import Settings
     config = tmp_path / 'config.json'
     Settings(data_dir=tmp_path / 'data', port=18875).save(config)
     monkeypatch.delenv('ACADEMIC_OS_URL', raising=False)
     monkeypatch.setenv('ACADEMIC_OS_TOKEN', 'test-placeholder')
-    observed = []
+    instance, observed = {}, []
+    monkeypatch.setattr(portable, 'running_instance', lambda path, **_: instance.get('now'))
     class Server:
         def run(self, **kwargs):
             pass
     def build(proxy, allow_confirm):
-        observed.append(str(proxy.client.base_url))
+        observed.append(proxy._ready())  # nothing verified yet: no call goes out
+        instance['now'] = {'port': 18875, 'dashboard_port': None, 'agent_gateway_port': None}
+        observed.append((proxy._ready(), str(proxy.client.base_url)))
         return Server()
     monkeypatch.setattr(mcp, 'build_server', build)
     mcp.main(['--config', str(config)])
-    assert observed == ['http://127.0.0.1:18875/api/v1/']
+    assert observed == [False, (True, 'http://127.0.0.1:18875/api/v1/')]
 
 
 def test_real_stdio_tags_digest_feed_against_business_server(tmp_path):

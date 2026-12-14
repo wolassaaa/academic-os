@@ -23,13 +23,24 @@ def _request(url, uri):
         return client.post(url, json={'uri': uri})
 
 
+class NoInstance(Exception):
+    """No backend has proved that it owns this data folder."""
+
+
 def complete_callback(uri, config, *, request=_request, notify=None):
     report = {'time': time.time(), 'ok': False}
     message = '学校授权未完成，请返回工作台重新发起学校登录。'
     settings = None
     try:
         settings = Settings.load(config)
-        response = request(f'http://127.0.0.1:{settings.port}/api/v1/connections/moodle/callback', uri)
+        # The token goes only to the backend that proved it owns this data folder (data/runtime.json and its nonce).
+        # The desktop launcher may run on a temporary port, and the configured port may then belong to another
+        # program; the login was started in that backend anyway, so no other address could finish it.
+        from .portable import running_instance
+        instance = running_instance(config, timeout=5)
+        if not instance:
+            raise NoInstance
+        response = request(f"http://127.0.0.1:{instance['port']}/api/v1/connections/moodle/callback", uri)
         report['http_status'] = response.status_code
         if response.status_code == 200:
             report['ok'] = True
@@ -49,7 +60,7 @@ def complete_callback(uri, config, *, request=_request, notify=None):
                 message = '学校登录已完成，但 Moodle 移动接口拒绝连接。错误类别：' + report['error_code'] + '。请将此提示告诉维护人员。'
             elif response.status_code == 502:
                 message = '学校授权已回传，但学校接口验证失败。请返回工作台重试；安全诊断已记录。'
-    except httpx.HTTPError:
+    except (httpx.HTTPError, NoInstance):
         report['error_code'] = 'local_backend_unavailable'
         message = '学校授权未能送达本机后台。请保持 Academic OS 运行，在当前工作台重新发起学校登录。'
     except Exception:

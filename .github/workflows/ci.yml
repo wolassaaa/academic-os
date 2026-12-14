@@ -4,9 +4,12 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 3 * * 1'  # browser regressions once a week (Monday 03:23 UTC)
 
 concurrency:
-  group: source-checks-${{ github.ref }}
+  group: source-checks-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -40,8 +43,38 @@ jobs:
         env:
           PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
         run: python -m pytest -q
+      - name: Build source wheel
+        run: python -m pip wheel --no-deps --no-build-isolation --wheel-dir dist .
+
+  # The Moodle watcher is the part meant to run on a Linux cloud PC; it is standard library only.
+  linux-watcher:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install pytest only
+        run: python -m pip install "pytest>=8,<10"
+      - name: Moodle watcher regressions
+        env:
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+        run: python -m pytest -q tests/test_moodle_watch.py
+
+  # The workbench UI is frozen: its browser regressions run weekly and on demand, not on every push.
+  browser:
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Install development dependencies
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install -e ".[dev]"
       - name: Browser regressions with disposable data
-        if: matrix.python == '3.14'
         run: |
           python -m playwright install chromium
           python tests/browser_check.py
@@ -57,5 +90,3 @@ jobs:
           python tests/triage_browser_check.py "${{ runner.temp }}/triage-screenshots"
           python tests/tags_digest_browser_check.py "${{ runner.temp }}/tags-screenshots"
           python tests/classification_browser_check.py "${{ runner.temp }}/classification-screenshots"
-      - name: Build source wheel
-        run: python -m pip wheel --no-deps --no-build-isolation --wheel-dir dist .

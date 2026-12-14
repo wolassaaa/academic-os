@@ -54,12 +54,12 @@
       if(pendingIntent){controls.append(el('p','mail-conflict','这条候选有未决操作，核实回执前暂停其他修改。'),button('核实未决操作',e=>begin(item,pendingIntent.action,pendingIntent.changes,e.currentTarget)));continue;}
       if(state==='ignored'){controls.append(button('恢复待核对',e=>begin(item,'restore',{},e.currentTarget)));continue;}
       if(state!=='pending')continue;
-      let draft=drafts.get(item.id);if(!draft||(!draft.dirty&&draft.version!==item.version)){draft={version:item.version,title:item.title,course:item.course||'',local:M.localInput(item.source_due_at),exact:'',dirty:false};drafts.set(item.id,draft);}
+      let draft=drafts.get(item.id);if(!draft||(!draft.dirty&&draft.version!==item.version)){draft={version:item.version,title:item.title,course:item.course||'',local:M.localInput(item.source_due_at,data.timezone),exact:'',dirty:false};drafts.set(item.id,draft);}
       const stale=draft.version!==item.version,form=el('form','mail-review-form');controls.append(form);
       function field(label,type,value,key){const wrap=el('label','mail-review-field'),input=el('input');input.type=type;input.value=value;input.setAttribute('aria-label',label);if(key==='title')input.maxLength=500;if(key==='course')input.maxLength=200;input.dataset.locked=String(stale);input.addEventListener('input',()=>{draft[key]=input.value;draft.dirty=true;});wrap.append(el('span','',label),input);return {wrap,input};}
       const title=field('事项标题','text',draft.title,'title'),course=field('课程','text',draft.course,'course'),local=field('截止时间','datetime-local',draft.local,'local');course.input.placeholder='例如 ABCD1234，不确定可留空';form.append(title.wrap,course.wrap,local.wrap);
       form.append(el('p','muted','改了标题、课程或截止再确认，会记为“修改后确认”（只记改了哪几项，不记内容）。'));
-      const tz=Intl.DateTimeFormat().resolvedOptions().timeZone;form.append(el('p','muted','编辑时区：'+tz+' · 未知时间留空；当前来源显示时区：'+data.timezone));
+      form.append(el('p','muted','截止时间按 '+data.timezone+' 填写，与上面显示的时间一致 · 未知时间留空'));
       const clear=button('清空截止',()=>{draft.local=draft.exact='';draft.dirty=true;local.input.value=exact.input.value='';});clear.dataset.locked=String(stale);form.append(clear);
       const advanced=el('details','mail-review-exact'),exact=field('精确时间（含时区）','text',draft.exact,'exact');exact.input.placeholder='2026-10-17T18:00:00+08:00';advanced.append(el('summary','','精确时间 / 夏令时'),exact.wrap,el('p','muted','填写后优先使用精确时间，需包含 Z 或 +08:00 等时区偏移。'));form.append(advanced);
       const inline=el('p','mail-conflict');inline.role='alert';form.append(inline);
@@ -67,7 +67,7 @@
       const ignore=button('忽略候选',e=>begin(item,'ignore',{},e.currentTarget));ignore.dataset.locked=String(stale);
       const buttons=el('div','mail-review-buttons');buttons.append(confirm,ignore);form.append(buttons);
       if(stale){inline.textContent='服务器版本已变化。草稿保留，请重新读取并核对，未自动覆盖。';controls.append(button('放弃草稿并重新核对',()=>{drafts.delete(item.id);root.AcademicMailRender();}));}
-      form.addEventListener('submit',e=>{e.preventDefault();inline.textContent='';if(stale||confirm.disabled)return;try{begin(item,'confirm',M.changes(item,draft),confirm);}catch(err){inline.textContent=messages[err.code]||'请检查核对内容。';}});
+      form.addEventListener('submit',e=>{e.preventDefault();inline.textContent='';if(stale||confirm.disabled)return;try{begin(item,'confirm',M.changes(item,draft,data.timezone),confirm);}catch(err){inline.textContent=messages[err.code]||'请检查核对内容。';}});
     }
     setEnabled();
   }

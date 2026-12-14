@@ -19,7 +19,6 @@ from .calendars import calendar_busy
 from .core import Conflict, utcnow
 from .db import dumps
 from .exports import write_summary
-from .model_gateway import DisabledModelGateway
 from .notifications import Notifications
 from .planner import generate_plan
 from .security import Auth
@@ -86,10 +85,6 @@ class FeedAck(Payload):
     consumer: str = Field(min_length=1, max_length=80)
     cursor: int = Field(ge=0)
     expected_cursor: int = Field(ge=0)
-
-
-class ClassificationPreview(Payload):
-    expected_version: int = Field(ge=1)
 
 
 class ClassificationRuleUpdate(Payload):
@@ -432,13 +427,6 @@ def create_app(core, remote=False, config_path=None, connections=None):
         from .kpi import weekly_report
         return weekly_report(core, days=days)
 
-    @app.get("/api/v1/replay")
-    def replay(request: Request, start: str = Query(alias='from', pattern=r'^\d{4}-\d{2}-\d{2}$'),
-               end: str = Query(alias='to', pattern=r'^\d{4}-\d{2}-\d{2}$')):
-        principal(request)
-        from .replay import replay_report
-        return replay_report(core, start, end)
-
     @app.get("/api/v1/moodle/reconciliation")
     def moodle_reconciliation(request: Request):
         principal(request)
@@ -477,12 +465,6 @@ def create_app(core, remote=False, config_path=None, connections=None):
         from .tags import Tags
         return Tags(core).list(include_archived)
 
-    @app.get('/api/v1/classification/spec')
-    def classification_spec(request: Request):
-        principal(request)
-        from .classification_ai import specification
-        return specification()
-
     @app.get('/api/v1/classification/rules')
     def classification_rules(request: Request):
         principal(request)
@@ -494,18 +476,6 @@ def create_app(core, remote=False, config_path=None, connections=None):
         actor = owner(request)
         from .classification import ClassificationRules
         return ClassificationRules(core).replace(payload.rules, payload.expected_revision, actor)
-
-    @app.post('/api/v1/items/{item_id}/classification/ai-preview')
-    def classification_preview(item_id: str, payload: ClassificationPreview, request: Request):
-        principal(request)
-        item = core.get_item(item_id)
-        if item['version'] != payload.expected_version:
-            raise Conflict('item_version_changed')
-        from .classification_ai import DisabledClassificationAI
-        return DisabledClassificationAI().propose({'item_id': item_id, 'item_version': item['version'],
-                                                   'classification_fingerprint': item['classification']['fingerprint'],
-                                                   'rules_revision': item['classification']['rules_revision'],
-                                                   'unresolved_fields': item['classification']['unresolved_fields']})
 
     @app.post('/api/v1/tags')
     def add_tag(payload: TagCreate, request: Request, idempotency_key: str | None = Header(default=None)):
@@ -677,11 +647,6 @@ def create_app(core, remote=False, config_path=None, connections=None):
     def summary(request: Request):
         principal(request)
         return write_summary(core).read_text(encoding="utf-8")
-
-    @app.get("/api/v1/model/spec")
-    def model_spec(request: Request):
-        principal(request)
-        return {"schema_version": 1, "enabled": False, "capabilities": ["date_extraction", "task_classification", "plan_suggestions"], "sample_response": DisabledModelGateway().analyze({"request_id": "example"})}
 
     @app.get("/api/v1/config")
     def config(request: Request):

@@ -5,7 +5,6 @@ from academic_os.core import Core
 from academic_os.db import Database
 from academic_os.extraction import extract_date_nodes, email_records
 from academic_os.exports import write_summary
-from academic_os.model_gateway import DisabledModelGateway
 from academic_os.planner import generate_plan
 
 
@@ -52,7 +51,7 @@ def test_planner_respects_committed_slots_and_insufficient_time(tmp_path):
     assert result["unplaced"][0]["reason"] == "insufficient_time"
 
 
-def test_summary_is_atomic_and_model_gateway_is_explicitly_disabled(tmp_path):
+def test_summary_is_atomic_and_says_model_analysis_is_off(tmp_path):
     core = build(tmp_path)
     core.create_item({"title": "Read paper", "estimate_minutes": 30})
     target = write_summary(core)
@@ -60,6 +59,3 @@ def test_summary_is_atomic_and_model_gateway_is_explicitly_disabled(tmp_path):
     assert "Read paper" in text
     assert "影子模式" in text
     assert "模型分析：关闭" in text
-    result = DisabledModelGateway().analyze({"request_id": "x", "text": "tomorrow"})
-    assert result["status"] == "disabled"
-    assert result["facts"] == []

@@ -19,9 +19,11 @@ args = p.parse_args()
 args.screenshots.mkdir(parents=True, exist_ok=True)
 sys.path.insert(0, str(args.source_root / "src"))
 from academic_os.api import create_app  # noqa: E402
+from academic_os.connections import Connections  # noqa: E402
 from academic_os.db import dumps  # noqa: E402
 from academic_os.security import Auth  # noqa: E402
 from test_mail_triage import hub, mail, candidate  # noqa: E402
+from test_connections import MemorySecrets  # noqa: E402  # never the real Credential Manager: these scripts run outside pytest
 
 
 def serve(core, remote=False):
@@ -29,7 +31,7 @@ def serve(core, remote=False):
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     server = uvicorn.Server(
-        uvicorn.Config(create_app(core, remote=remote), host="127.0.0.1", port=port, log_level="error")
+        uvicorn.Config(create_app(core, remote=remote, connections=Connections(core, core.settings.data_dir / 'config.json', MemorySecrets())), host="127.0.0.1", port=port, log_level="error")
     )
 
     def runner():
@@ -194,6 +196,12 @@ with tempfile.TemporaryDirectory(prefix="board-mail-") as temp:
                 page.get_by_role("button", name="刷新", exact=True).click()
                 expect(page.locator("main")).to_be_hidden()
                 expect(page.locator(".mail-card")).to_have_count(0)
+                # This page had a session, so it expired; the login link comes back here.
+                expect(page.locator(".mail-status-text")).to_contain_text("登录已过期")
+                assert page.locator(".mail-login").get_attribute("href").startswith("/?next=%2Fboard%2Fmail.html")
+                page.reload()
+                expect(page.locator(".mail-status-text")).to_contain_text("请先登录")
+                page.unroute("**/api/v1/session")
                 violations.extend(page.evaluate("violations"))
                 context.close()
             remote = servers[1][2]

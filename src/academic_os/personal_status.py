@@ -28,12 +28,25 @@ def initialize(item):
 
 
 def observe(item, state, *, new=False):
+    if state and state != 'unknown':
+        # The school's last definite reading, kept apart from the owner's status; a failed read never erases it.
+        item['school_submission'] = state
     personal = item.get('personal_status')
     if isinstance(personal, dict) and personal.get('state') in STATES:
         item['status'] = personal['state']
     elif state and (state != 'unknown' or new or item['status'] == 'unknown'):
         # Keep the previous source-only unknown-observation behavior compatible.
         item['status'] = {'not_started': 'pending'}.get(state, state)
+
+
+def school_submitted(item):
+    """The school last reported this work as submitted. Reminders stop on this fact whatever personal status the
+    owner saved; the owner's own status is left as it is."""
+    observed = item.get('school_submission')
+    if observed is None:  # items stored before school_submission was kept: the latest definite source reading
+        observed = next((e['submission_status'] for e in reversed(item.get('evidence') or [])
+                         if e.get('submission_status') not in (None, 'unknown')), None)
+    return observed == 'submitted'
 
 
 def migrate(core):

@@ -132,4 +132,5 @@ def test_login_returns_only_to_a_board_page():
     app = (BOARD.parent / 'app.js').read_text(encoding='utf-8')
     rule = re.search(r"function nextPage\(\)\{(.*?)\n\}", app, re.S)
     assert rule, 'login must know where to return'
-    assert r"/^\/board\/[a-z-]+\.html$/" in rule.group(1)
+    # A board page, optionally with a plain query (task.html?item=...); never another origin or path.
+    assert r"/^\/board\/[a-z-]+\.html(\?[\w%=&.*~+-]*)?$/" in rule.group(1)

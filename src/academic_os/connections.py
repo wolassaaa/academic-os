@@ -122,7 +122,9 @@ class Connections:
         account = self.account(account_id) if account_id else None
         verifier = secrets.token_urlsafe(48)
         state, flow = self.new_flow('google', session, client=client, verifier=verifier, account_id=account_id)
-        flow['redirect'] = f'http://127.0.0.1:{self.core.settings.port}/api/v1/connections/google/callback'
+        # The desktop launcher may serve the workbench on a temporary port that config.json does not hold.
+        port = (getattr(self.core, 'runtime_ports', None) or {}).get('port') or self.core.settings.port
+        flow['redirect'] = f'http://127.0.0.1:{port}/api/v1/connections/google/callback'
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('=')
         parameters = {'client_id': client['client_id'], 'redirect_uri': flow['redirect'], 'response_type': 'code', 'scope': SCOPES, 'access_type': 'offline', 'prompt': 'consent select_account' if force_consent or not account else 'select_account', 'state': state, 'code_challenge': challenge, 'code_challenge_method': 'S256'}
         if account:

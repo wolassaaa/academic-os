@@ -231,10 +231,14 @@ def test_calendar_repeated_page_token_fails_without_infinite_loop(tmp_path):
 def test_long_shutdown_overdue_reminder_is_not_silently_skipped(tmp_path):
     core = build(tmp_path)
     now = datetime.now(timezone.utc)
-    core.create_item({"title": "Missed", "due_at": (now - timedelta(days=30)).isoformat()})
+    core.create_item({"title": "Missed yesterday", "due_at": (now - timedelta(days=1)).isoformat()})
+    # Overdue reminders stop after local day 3, so a month-old item (or a first sync of old work) stays quiet.
+    core.create_item({"title": "Missed long ago", "due_at": (now - timedelta(days=30)).isoformat()})
     service = Notifications(core)
     service.generate(now)
-    assert service.list()[0]["document"]["level"].startswith("overdue:")
+    reminders = service.list()
+    assert [n["document"]["title"] for n in reminders] == ["学业提醒 · Missed yesterday"]
+    assert reminders[0]["document"]["level"].startswith("overdue:")
 
 
 def test_acknowledgement_covers_channels_of_same_reminder(tmp_path):
