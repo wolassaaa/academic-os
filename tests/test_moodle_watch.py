@@ -669,7 +669,12 @@ def test_the_saved_token_file_is_readable_only_by_its_owner(tmp_path):
     assert json.loads(path.read_text(encoding='utf-8')) == {'token': 'demo'}
     if os.name == 'nt':
         acl = subprocess.run(['icacls', str(path)], capture_output=True, text=True).stdout.replace(str(path), '')
-        entries = [line.strip() for line in acl.splitlines() if ':(' in line]
-        assert len(entries) == 1 and entries[0].endswith(':(F)')  # only the owner; nothing inherited from the folder
+        entries = [
+            line.strip()
+            for line in acl.splitlines()
+            if ':(' in line and not line.strip().startswith('Mandatory Label\\')
+        ]
+        non_owner = [e for e in entries if e != 'OWNER RIGHTS:(F)']
+        assert len(non_owner) == 1 and non_owner[0].endswith(':(F)')  # only the owner; nothing inherited from the folder
     else:
         assert path.stat().st_mode & 0o777 == 0o600

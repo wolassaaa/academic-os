@@ -835,7 +835,8 @@ def write_private(path, text):
     if not user:
         return False
     try:
-        done = subprocess.run(['icacls', str(path), '/inheritance:r', '/grant:r', f'{user}:F'],
+        done = subprocess.run(['icacls', str(path), '/inheritance:r', '/grant:r', f'{user}:F',
+                               '/remove:g', '*S-1-5-18', '*S-1-5-32-544'],
                               capture_output=True, timeout=30, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     except (OSError, subprocess.SubprocessError):
         return False
