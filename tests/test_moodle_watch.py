@@ -18,6 +18,7 @@ import pytest
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'scripts' / 'agent' / 'moodle_watch.py'
 TOKEN = 'demo_moodle_token_5e4d3c2b1a'
+SURROGATE = 'hsurr:demo_placeholder_77'
 DAY = 86400
 
 
@@ -33,9 +34,18 @@ class FakeMoodle:
 
     def __init__(self):
         now = int(time.time())
-        self.calls, self.errors = [], {}
+        self.calls, self.errors, self.requests, self.grade_errors = [], {}, [], {}
         self.assignments = [{'id': 11, 'cmid': 101, 'name': 'Reading report', 'duedate': now + 3 * DAY, 'cutoffdate': 0}]
         self.quizzes = [{'id': 21, 'coursemodule': 201, 'course': 1, 'name': 'Week 5 quiz', 'timeclose': now + 5 * DAY}]
+        self.submissions = {11: {'submission': {'status': 'new'}}}
+        # gradereport_user_get_grade_items per course id; feedback is HTML as Moodle sends it
+        self.grades = {1: [
+            {'id': 501, 'itemname': 'Quiz 1 (full mark: 30)', 'itemtype': 'mod', 'graderaw': 25.0, 'gradeformatted': '25.00',
+             'grademax': 100.0, 'feedback': '<p>Good work.</p>', 'feedbackformat': 1},
+            {'id': 502, 'itemname': 'Reading report', 'itemtype': 'mod', 'graderaw': None, 'gradeformatted': '-',
+             'grademax': 20.0, 'feedback': '', 'feedbackformat': 1},
+            {'id': 500, 'itemname': None, 'itemtype': 'course', 'graderaw': 25.0, 'gradeformatted': '25.00',
+             'grademax': 120.0, 'feedback': None}], 2: []}
         self.events = [{'id': 900, 'name': 'Reading report is due', 'modulename': 'assign', 'instance': 11, 'timesort': now + 3 * DAY,
                         'url': 'https://demo.example/mod/assign/view.php?id=101', 'course': {'id': 1, 'fullname': 'DEMO 2020'},
                         'action': {'actionable': True}},
@@ -46,10 +56,16 @@ class FakeMoodle:
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
-                form = dict(urllib.parse.parse_qsl(self.rfile.read(int(self.headers['Content-Length'])).decode()))
+                self.answer('POST', dict(urllib.parse.parse_qsl(self.rfile.read(int(self.headers['Content-Length'])).decode())))
+
+            def do_GET(self):
+                self.answer('GET', dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query)))
+
+            def answer(self, method, form):
                 function = form['wsfunction']
                 fake.calls.append((function, form))
-                if form.get('wstoken') != TOKEN:
+                fake.requests.append((method, self.path))
+                if form.get('wstoken') not in (TOKEN, SURROGATE):
                     reply = {'exception': 'moodle_exception', 'errorcode': 'invalidtoken', 'message': 'Invalid token'}
                 elif function in fake.errors:
                     reply = {'exception': 'moodle_exception', 'errorcode': fake.errors[function]}
@@ -84,8 +100,10 @@ class FakeMoodle:
             return {'courses': [{'id': 1, 'fullname': 'DEMO 2020', 'assignments': self.assignments}] if 1 in asked else [],
                     'warnings': self.assign_warnings}
         if function == 'mod_assign_get_submission_status':
-            status = 'submitted' if int(form['assignid']) in self.submitted else 'new'
-            return {'lastattempt': {'submission': {'status': status}}}
+            assign_id = int(form['assignid'])
+            if assign_id in self.submitted:
+                return {'lastattempt': {'submission': {'status': 'submitted'}}}
+            return {'lastattempt': self.submissions.get(assign_id, {'submission': {'status': 'new'}})}
         if function == 'mod_quiz_get_user_attempts':
             return {'attempts': [{'state': 'finished'}] if int(form['quizid']) in self.quiz_finished else []}
         if function == 'mod_quiz_get_quizzes_by_courses':
@@ -98,6 +116,12 @@ class FakeMoodle:
                 ids = [e['id'] for e in events]
                 events = events[ids.index(after) + 1:] if after in ids else []
             return {'events': events[:int(form.get('limitnum') or 50)]}
+        if function == 'gradereport_user_get_grade_items':
+            assert form['userid'] == '7'
+            course = int(form['courseid'])
+            if course in self.grade_errors:
+                return {'exception': 'moodle_exception', 'errorcode': self.grade_errors[course]}
+            return {'usergrades': [{'courseid': course, 'userid': 7, 'gradeitems': self.grades.get(course, [])}], 'warnings': []}
         raise AssertionError(function)
 
     def close(self):
@@ -113,8 +137,8 @@ def fake():
 
 
 def run_script(args, fake, home, token=TOKEN, **settings):
-    env = {k: v for k, v in os.environ.items() if not k.startswith('MOODLE_')}
-    env.update({'MOODLE_WATCH_HOME': str(home), 'MOODLE_SITE': fake.site, 'MOODLE_TOKEN': token, 'PYTHONIOENCODING': 'utf-8',
+    env = {k: v for k, v in os.environ.items() if not k.startswith('MOODLE_') and not k.lower().endswith('_proxy')}
+    env.update({'NO_PROXY': '*', 'MOODLE_WATCH_HOME': str(home), 'MOODLE_SITE': fake.site, 'MOODLE_TOKEN': token, 'PYTHONIOENCODING': 'utf-8',
                 **settings})
     return subprocess.run([sys.executable, '-I', str(SCRIPT), *args], env=env, capture_output=True, text=True, encoding='utf-8', timeout=60)
 
@@ -401,7 +425,7 @@ def test_no_reminder_once_the_school_says_submitted(fake, tmp_path):
     run_script(['run', *at(due, 100)], fake, tmp_path)
     assert last(run_script(['run', *at(due, 20)], fake, tmp_path))['reminders'] == []
     checks = [f for f, _ in fake.calls if f == 'mod_assign_get_submission_status']
-    assert len(checks) == 1  # asked only when a tier was due
+    assert len(checks) >= 1  # submission status read from the school
     fake.errors['core_calendar_get_action_events_by_timesort'] = 'wsfunctionnotavailable'
     assert last(run_script(['run', *at(due, 2)], fake, tmp_path))['reminders'] == []  # the seen submission is kept
 
@@ -678,3 +702,108 @@ def test_the_saved_token_file_is_readable_only_by_its_owner(tmp_path):
         assert len(non_owner) == 1 and non_owner[0].endswith(':(F)')  # only the owner; nothing inherited from the folder
     else:
         assert path.stat().st_mode & 0o777 == 0o600
+
+
+def grade_lines(result):
+    return [line for line in result['summary'].splitlines() if 'Quiz' in line or 'Reading report' in line or '总分' in line]
+
+
+def test_grades_baseline_then_new_grade_with_feedback_and_feedback_only_change(fake, tmp_path):
+    first = last(run_script(['run'], fake, tmp_path))
+    assert first['ok'] and first['grades'] == {'added': [], 'updated': [], 'removed': []}  # existing grades are a baseline
+    assert '已有 1 项成绩' in first['summary']  # the course total is not counted
+    state = json.loads((tmp_path / 'state.json').read_text(encoding='utf-8'))
+    quiz = state['grades']['grade:1:501']
+    # the full mark in the item's name wins over a grademax of 100
+    assert (quiz['score'], quiz['out_of'], quiz['percent'], quiz['feedback']) == (25.0, 30.0, 83.3, 'Good work.')
+    assert state['grades']['grade:1:500']['total'] == 'course'
+    assert 'grade:1:502' not in state['grades']  # not graded yet, no feedback
+
+    assert last(run_script(['run'], fake, tmp_path))['changed'] is False
+
+    fake.grades[1][1].update(graderaw=0.0, gradeformatted='0.00', feedback='No submission.')  # newly graded, with a reason
+    fake.grades[1][2].update(graderaw=25.0, feedback='')  # course total unchanged
+    graded = last(run_script(['run'], fake, tmp_path))
+    assert graded['changed'] is True
+    assert [g['id'] for g in graded['grades']['added']] == ['grade:1:502']
+    assert '新出分 1 项' in graded['summary']
+    assert any('Reading report' in line and '0/20' in line and 'No submission.' in line for line in graded['summary'].splitlines())
+
+    fake.grades[1][0]['feedback'] = '<p>Good work.</p><p>See rubric &amp; comments.</p>'  # feedback added after the mark
+    noted = last(run_script(['run'], fake, tmp_path))
+    assert noted['changed'] is True
+    assert [(g['id'], g['changed']) for g in noted['grades']['updated']] == [('grade:1:501', ['feedback'])]
+    assert any(line.startswith('评语更新：') and 'See rubric & comments.' in line for line in noted['summary'].splitlines())
+
+    fake.grades[1][0].update(graderaw=27.0, gradeformatted='27.00')
+    fake.grades[1][2].update(graderaw=27.0, gradeformatted='27.00')
+    regraded = last(run_script(['run'], fake, tmp_path))
+    assert sorted((g['id'], g['changed']) for g in regraded['grades']['updated']) == [('grade:1:500', ['score']), ('grade:1:501', ['score'])]
+    assert '成绩或评语改动 1 项' in regraded['summary']  # the course total is not counted a second time
+    total = next(line for line in regraded['summary'].splitlines() if '课程总分' in line and '27' in line)
+    assert '不要重复计算' in total
+
+
+def test_a_course_whose_grades_cannot_be_read_keeps_its_old_grades(fake, tmp_path):
+    run_script(['run'], fake, tmp_path)
+    fake.grade_errors[1] = 'nopermissions'
+    result = last(run_script(['run'], fake, tmp_path))
+    assert result['ok'] and result['changed'] is False and result['grades']['removed'] == []
+    assert result['warnings'] == ['gradereport_user_get_grade_items:nopermissions']
+    assert 'grade:1:501' in json.loads((tmp_path / 'state.json').read_text(encoding='utf-8'))['grades']
+
+
+def test_state_from_the_version_without_grades_or_submissions_is_not_reported_as_changes(fake, tmp_path):
+    run_script(['run'], fake, tmp_path)
+    state = json.loads((tmp_path / 'state.json').read_text(encoding='utf-8'))
+    for item in state['items'].values():
+        item.pop('submitted', None)
+        item.pop('submission_status', None)
+    (tmp_path / 'state.json').write_text(json.dumps({'checked_at': state['checked_at'], 'items': state['items']}), encoding='utf-8')
+    result = last(run_script(['run'], fake, tmp_path))
+    assert result['changed'] is False and result['updated'] == [] and result['grades']['added'] == []
+    assert '开始读成绩' in result['summary']
+
+
+def test_submission_status_is_read_compared_and_make_up_is_explained(fake, tmp_path):
+    fake.assignments.append({'id': 13, 'cmid': 103, 'name': 'Reading report (Make-up)', 'duedate': int(time.time()) + 4 * DAY, 'cutoffdate': 0})
+    fake.assignments.append({'id': 14, 'cmid': 104, 'name': 'Group poster', 'duedate': int(time.time()) + 8 * DAY, 'cutoffdate': 0})
+    fake.submissions[14] = {'submission': {'status': 'new'}, 'teamsubmission': {'status': 'submitted'}}  # a group member submitted
+    first = last(run_script(['run'], fake, tmp_path))
+    items = {i['id']: i for i in first['upcoming']}
+    assert items['assign:101']['submitted'] is False and items['assign:101']['submission_status'] == 'new'
+    assert items['assign:104']['submitted'] is True
+    assert '不代表原作业未交' in next(line for line in first['summary'].splitlines() if 'Make-up' in line)
+    assert '不代表原作业未交' not in next(line for line in first['summary'].splitlines() if 'Reading report：' in line)
+
+    fake.submissions[11] = {'submission': {'status': 'submitted'}}
+    done = last(run_script(['run'], fake, tmp_path))
+    assert [(i['id'], i['changed']) for i in done['updated']] == [('assign:101', ['submitted'])]
+    assert '未交 → 已交' in done['summary']
+
+
+def test_school_without_submission_status_keeps_the_last_known_status(fake, tmp_path):
+    fake.submissions[11] = {'submission': {'status': 'submitted'}}
+    run_script(['run'], fake, tmp_path)
+    fake.errors['mod_assign_get_submission_status'] = 'wsfunctionnotavailable'
+    result = last(run_script(['run'], fake, tmp_path))
+    assert result['ok'] and result['changed'] is False
+    assert result['warnings'] == ['mod_assign_get_submission_status:wsfunctionnotavailable']  # told once, not per assignment
+    assert sum(1 for function, _ in fake.calls if function == 'mod_assign_get_submission_status') == 2
+
+
+def test_surrogate_token_goes_in_the_query_of_a_get(fake, tmp_path):
+    done = run_script(['run'], fake, tmp_path, token=SURROGATE)
+    assert done.returncode == 0, done.stderr
+    assert {method for method, _ in fake.requests} == {'GET'}
+    assert all(urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)['wstoken'] == [SURROGATE] for _, path in fake.requests)
+    assert SURROGATE not in done.stdout + done.stderr
+
+
+def test_proxy_settings_in_the_environment_are_followed(fake, monkeypatch):
+    for name in [k for k in os.environ if k.lower().endswith('_proxy')]:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv('HTTP_PROXY', fake.site)  # the fake answers as if it were the proxy
+    client = watch_module().Moodle('http://localhost:9', TOKEN)  # nothing listens on port 9
+    assert client.call('core_webservice_get_site_info')['sitename'] == 'Demo Moodle'
+    assert fake.requests[-1][1].startswith('http://localhost:9/webservice/rest/server.php')

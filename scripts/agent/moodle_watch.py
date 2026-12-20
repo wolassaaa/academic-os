@@ -9,10 +9,17 @@ Commands
   login   (on your own computer, once) sign in through the school's normal browser login and receive a Moodle
           mobile-app token. Windows registers a temporary ``moodlewatch://`` handler; elsewhere use --paste.
   check   call core_webservice_get_site_info once and report the site and course count.
-  run     read courses, assignments, quizzes and the "needs action" timeline, compare with the previous run and
-          print what was added, changed or removed, the deadline reminders that are due now, and what is due in
+  run     read courses, assignments (with your own submission status), quizzes, the "needs action" timeline and
+          your grades with the teacher's feedback, compare with the previous run and print what was added,
+          changed or removed, new grades, the deadline reminders that are due now, and what is due in
           the next --days days.
   done    mark an item as done yourself (``done assign:101``; ``--undo`` to take it back): no more reminders for it.
+
+Submission status is read for you, per assignment. In a group assignment a group member's submission counts. A
+separate late / make-up assignment is its own item and is usually empty, which says nothing about the main one.
+Grades are read per course; the grade or the teacher's feedback changing both count as a change, and the first run
+that reads grades only records them. Course and category totals are marked as totals so nobody counts them twice.
+A full mark written in the item's name, like "(full mark: 30)", wins over Moodle's maximum for the percentage.
 
 Deadlines: assignment due dates, quiz close times, and timeline events of type due / close / closesubmission /
 closeassessment. "Opens" events and a grader's "due to be graded" events are never deadlines. A workshop's
@@ -46,16 +53,21 @@ Settings, first found wins for each value:
                 {"site": "https://school.example.edu", "token": "...", "utc_offset": "+08:00"}
   state file    --state, then $MOODLE_WATCH_HOME/state.json (a .bak copy and a .lock file sit next to it)
 
+Network: the usual proxy environment (HTTPS_PROXY, NO_PROXY, ...) is followed, for cloud computers that reach the
+internet only through a proxy.
+
 Only the read-only web-service functions in READ_ONLY are ever called. The token itself is a full Moodle app
 token, so keep it in a credential store, never in chat or Git, and revoke it from Moodle's "Security keys" page
 when you stop. The token is sent only in the POST body; it is never printed by run/check, logged, or stored in
-the state file.
+the state file. One exception: a credential-store placeholder starting with ``hsurr:`` (Muse's surrogate, swapped
+for the real token on the way out, but only in the URL) is sent as the ``wstoken`` query parameter of a GET.
 """
 from __future__ import annotations
 
 import argparse
 import base64
 import hashlib
+import html
 import http.client
 import json
 import os
@@ -75,10 +87,12 @@ from pathlib import Path
 READ_ONLY = frozenset({
     'core_webservice_get_site_info', 'core_enrol_get_users_courses', 'mod_assign_get_assignments',
     'mod_quiz_get_quizzes_by_courses', 'core_calendar_get_action_events_by_timesort',
-    'mod_assign_get_submission_status', 'mod_quiz_get_user_attempts',
+    'mod_assign_get_submission_status', 'mod_quiz_get_user_attempts', 'gradereport_user_get_grade_items',
 })
 OPTIONAL = {'mod_quiz_get_quizzes_by_courses', 'core_calendar_get_action_events_by_timesort',
-            'mod_assign_get_submission_status', 'mod_quiz_get_user_attempts'}
+            'mod_assign_get_submission_status', 'mod_quiz_get_user_attempts', 'gradereport_user_get_grade_items'}
+FATAL = {'invalidtoken', 'accessexception', 'unreachable'}
+SURROGATE_PREFIX = 'hsurr:'  # Muse's credential store swaps it for the real token, but only in the request URL
 SCHEME = 'moodlewatch'
 ERRORS = {
     'invalidtoken': '令牌已失效或被撤销，请在自己电脑上重新运行 login，再把新令牌交给 Agent。',
@@ -98,7 +112,11 @@ TRANSIENT = {'unreachable', 'bad_response'}
 TRANSIENT_GRACE_SECONDS = 3 * 3600
 ERROR_REPEAT_SECONDS = 86400
 # "todo" is not compared: it flips when an item enters the timeline window or is submitted, neither is news.
-COMPARED = ('title', 'course', 'due', 'cutoff')
+COMPARED = ('title', 'course', 'due', 'cutoff', 'submitted')
+GRADE_COMPARED = ('score', 'feedback')
+GRADE_FORMAT = 1  # state files without this marker (older versions) record grades as a baseline first
+FULL_MARK = re.compile(r'(?:full\s*marks?|满分)\s*[:：=]?\s*(\d+(?:\.\d+)?)', re.I)
+MAKE_UP = re.compile(r'make[\s_-]?up|\blate\b|补交', re.I)
 # Only items read from the course APIs can "disappear"; timeline-only items leave the timeline when done or past.
 COURSE_API_KEY = re.compile(r'(assign|quiz):\d+')
 OPEN_EVENTS = ('open',)  # open, opensubmission, openassessment: when something starts, never a deadline
@@ -188,19 +206,23 @@ class Moodle:
         self.endpoint = check_site(site) + '/webservice/rest/server.php'
         self.token, self.interval, self.last = token, interval, 0.0
         self.deadline = time.monotonic() + budget  # the whole run must end before a scheduler's timeout
-        # Ignore proxy environment: some school firewalls reset proxied web-service calls.
-        self.opener = opener or urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        # The default opener follows HTTPS_PROXY / NO_PROXY, which cloud computers behind a proxy need.
+        self.opener = opener or urllib.request.build_opener()
 
     def call(self, function, params=None):
         if function not in READ_ONLY:
             raise ValueError(f'not a read-only function: {function}')
-        body = urllib.parse.urlencode(flatten(params or {}) + [
-            ('wstoken', self.token), ('wsfunction', function), ('moodlewsrestformat', 'json')]).encode()
+        query = urllib.parse.urlencode(flatten(params or {}) + [
+            ('wstoken', self.token), ('wsfunction', function), ('moodlewsrestformat', 'json')])
         wait = self.interval - (time.monotonic() - self.last)
         if wait > 0:
             time.sleep(wait)
-        request = urllib.request.Request(self.endpoint, data=body, headers={
-            'Content-Type': 'application/x-www-form-urlencoded', 'Connection': 'close', 'User-Agent': 'moodle-watch/1'})
+        headers = {'Connection': 'close', 'User-Agent': 'moodle-watch/1'}
+        if self.token.startswith(SURROGATE_PREFIX):
+            request = urllib.request.Request(self.endpoint + '?' + query, headers=headers)
+        else:
+            request = urllib.request.Request(self.endpoint, data=query.encode(), headers=dict(
+                headers, **{'Content-Type': 'application/x-www-form-urlencoded'}))
         for attempt in range(2):
             left = self.deadline - time.monotonic()
             if left < 1:
@@ -229,34 +251,91 @@ def cmid_from(url):
     return int(match.group(1)) if match else None
 
 
-def collect(client, site, now, days):
-    """Return (items keyed by stable id, warnings, failed parts, failed course names, enrolled course names).
+def plain(value):
+    """Moodle's HTML (feedback, names) as one line of text; None when nothing is left."""
+    if not isinstance(value, str):
+        return None
+    text = re.sub(r'<\s*(br|/p|/div|/li|/tr)\b[^>]*>', ' ', value, flags=re.I)
+    text = ' '.join(html.unescape(re.sub(r'<[^>]+>', '', text)).split())
+    return text or None
 
-    Items carry only what an agent needs to tell you. ``failed`` holds "quiz" and/or "timeline" when that optional
-    part could not be read completely; courses in ``failed_courses`` came back with a per-course warning. Items of a
-    failed part are unknown this time, not gone, and ``todo`` (in the needs-action timeline) is unknown too."""
+
+def number(value):
+    try:
+        return None if value is None or value == '' else float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def grade_entry(site, course_id, course, g):
+    """One grade item worth remembering (graded, or with feedback), else None."""
+    raw = number(g.get('graderaw'))
+    shown = plain(str(g.get('gradeformatted') or ''))
+    shown = None if shown in (None, '-') else shown
+    feedback = plain(g.get('feedback'))
+    if raw is None and shown is None and feedback is None:
+        return None
+    kind = g.get('itemtype') or ''
+    total = kind if kind in ('course', 'category') else None
+    name = plain(g.get('itemname'))
+    full = FULL_MARK.search(name or '')
+    full = number(full.group(1)) if full else None
+    out_of = full if full and raw is not None and raw <= full else number(g.get('grademax'))
+    return {'id': f"grade:{course_id}:{g['id']}", 'course_id': course_id, 'course': course,
+            'title': name or {'course': '课程总分', 'category': '分类小计'}.get(kind, '未命名成绩项'),
+            'score': raw if raw is not None else shown, 'shown': shown, 'out_of': out_of,
+            'percent': round(raw / out_of * 100, 1) if raw is not None and out_of else None,
+            'feedback': feedback, 'total': total, 'url': f'{site}/grade/report/user/index.php?id={course_id}'}
+
+
+def submission_of(reply):
+    """(submitted, status) from mod_assign_get_submission_status; (None, None) when Moodle shows no attempt."""
+    attempt = (reply or {}).get('lastattempt') or {}
+    own = (attempt.get('submission') or {}).get('status')
+    team = (attempt.get('teamsubmission') or {}).get('status')
+    if not own and not team:
+        return None, None
+    if team == 'submitted' and own != 'submitted':
+        return True, team
+    return 'submitted' in (own, team), own or team
+
+
+def collect(client, site, now, days):
+    """Return (items, grades, grade_courses, warnings, failed, failed_courses, enrolled).
+
+    Items and grades carry only what an agent needs to tell you. ``failed`` holds "quiz" and/or "timeline" when that
+    optional part could not be read completely; courses in ``failed_courses`` came back with a per-course warning.
+    Items of a failed part are unknown this time, not gone, and ``todo`` (in the needs-action timeline) is unknown
+    too. ``grade_courses`` are the courses whose grades were read this time; the grades of the others are not known
+    and must not look removed."""
     info = client.call('core_webservice_get_site_info')
     if not isinstance(info, dict) or not isinstance(info.get('userid'), int):
         raise MoodleError('bad_response', 'core_webservice_get_site_info')
-    courses = client.call('core_enrol_get_users_courses', {'userid': info['userid']})
+    user = info['userid']
+    courses = client.call('core_enrol_get_users_courses', {'userid': user})
     if not isinstance(courses, list):
         raise MoodleError('bad_response', 'core_enrol_get_users_courses')
     oldest = now.timestamp() - AGE_LIMIT_SECONDS
     names = {c['id']: c.get('fullname') or c.get('shortname') or str(c['id']) for c in courses}
     running = {names[c['id']] for c in courses if not (c.get('enddate') or 0) or c['enddate'] >= oldest}
-    items, warnings, failed, failed_courses = {}, [], set(), set()
+    items, grades, grade_courses, warnings, failed, failed_courses, unavailable = {}, {}, set(), [], set(), set(), set()
 
     def put(key, **fields):
         item = items.setdefault(key, {'id': key, 'todo': False})
         item.update({k: v for k, v in fields.items() if v is not None})
 
     def optional(function, params):
+        if function in unavailable:
+            return None
         try:
             return client.call(function, params)
         except MoodleError as error:
-            if function not in OPTIONAL or error.code in {'invalidtoken', 'accessexception', 'unreachable'}:
+            if function not in OPTIONAL or error.code in FATAL:
                 raise
-            warnings.append(f'{function}:{error.code}')
+            if f'{function}:{error.code}' not in warnings:
+                warnings.append(f'{function}:{error.code}')
+            if error.code in {'wsfunctionnotavailable', 'servicenotavailable'}:
+                unavailable.add(function)  # asked once, not once per assignment or course
             return None
 
     def course_warnings(function, reply):
@@ -271,9 +350,12 @@ def collect(client, site, now, days):
         course_warnings('mod_assign_get_assignments', assigns)
         for course in assigns.get('courses', []):
             for a in course.get('assignments', []):
-                put(f"assign:{a['cmid']}", kind='作业', title=a.get('name', ''), course=names.get(course['id'], course.get('fullname', '')),
+                key = f"assign:{a['cmid']}"
+                put(key, kind='作业', title=a.get('name', ''), course=names.get(course['id'], course.get('fullname', '')),
                     due=a.get('duedate') or None, cutoff=a.get('cutoffdate') or None, instance=a.get('id'),
                     url=f"{site}/mod/assign/view.php?id={a['cmid']}")
+                submitted, status = submission_of(optional('mod_assign_get_submission_status', {'assignid': a['id'], 'userid': user}))
+                put(key, submitted=submitted, submission_status=status)
         quizzes = optional('mod_quiz_get_quizzes_by_courses', {'courseids': ids})
         if quizzes is None or not isinstance(quizzes, dict):
             failed.add('quiz')
@@ -320,7 +402,17 @@ def collect(client, site, now, days):
         item.setdefault('cutoff', None)
         if (item['due'] and item['due'] < oldest) or (not item['due'] and item.get('course') not in running):
             del items[key]
-    return items, warnings, failed, failed_courses, set(names.values())
+    for course_id in ids:
+        reply = optional('gradereport_user_get_grade_items', {'courseid': course_id, 'userid': user})
+        if reply is None:
+            continue
+        grade_courses.add(course_id)
+        for report in reply.get('usergrades') or []:
+            for g in report.get('gradeitems') or []:
+                entry = grade_entry(site, course_id, names[course_id], g)
+                if entry:
+                    grades[entry['id']] = entry
+    return items, grades, grade_courses, warnings, failed, failed_courses, set(names.values())
 
 
 def aged(item, now_ts):
@@ -350,10 +442,15 @@ def keep_unread(old, items, failed, failed_courses, now_ts):
         for key, item in items.items():
             if key in old:
                 item['todo'] = bool(old[key].get('todo'))
-    for key, item in items.items():  # a submission seen for this due date stays seen
+    for key, item in items.items():  # submission status not readable this time: keep what was known
         previous = old.get(key) or {}
-        if previous.get('submitted') and previous.get('due') == item.get('due') and 'submitted' not in item:
-            item['submitted'] = True
+        if 'submitted' not in item and 'submitted' in previous:
+            if previous.get('submitted') and previous.get('due') == item.get('due'):
+                item['submitted'] = True
+                item['submission_status'] = previous.get('submission_status')
+            elif 'submission_status' in previous:
+                item['submitted'] = previous['submitted']
+                item['submission_status'] = previous.get('submission_status')
     return items
 
 
@@ -364,21 +461,53 @@ def when(ts, tz):
     return f"{moment:%m/%d} 周{WEEKDAYS[moment.weekday()]} {moment:%H:%M}"
 
 
+def submitted_text(value):
+    return {True: '已交', False: '未交'}.get(value, '不知道')
+
+
 def describe(item, tz):
-    mark = '（待完成）' if item.get('todo') else ''
+    if item.get('submitted') is True:
+        mark = '（已交）'
+    elif item.get('submitted') is False:
+        mark = '（补交/make-up 通道里没有提交，不代表原作业未交）' if MAKE_UP.search(item.get('title') or '') else '（未交）'
+    else:
+        mark = '（待完成）' if item.get('todo') else ''
     return f"{item.get('course') or '未知课程'} · {item['title']}：{when(item.get('due'), tz)} 截止{mark}"
 
 
-def diff(old, new, enrolled, now_ts):
+def number_text(value):
+    return f'{value:g}' if isinstance(value, float) else str(value)
+
+
+def score_text(g):
+    score = g.get('score')
+    if isinstance(score, float):
+        text = f"{number_text(score)}/{number_text(g['out_of'])}" if g.get('out_of') else number_text(score)
+        if g.get('percent') is not None:
+            text += f"（{number_text(g['percent'])}%）"
+        return text
+    return score or '未出分'
+
+
+def describe_grade(g):
+    total = {'course': '（课程总分，已含各单项，不要重复计算）', 'category': '（分类小计，已含其中各项，不要重复计算）'}.get(g.get('total'), '')
+    feedback = g.get('feedback') or ''
+    if len(feedback) > 200:
+        feedback = feedback[:200] + '…'
+    return f"{g.get('course') or '未知课程'} · {g['title']}：{score_text(g)}{total}" + (f'｜评语：{feedback}' if feedback else '')
+
+
+def diff(old, new, enrolled, now_ts, fields=COMPARED):
     """Added, changed and removed items. Only course-API items of a course you are enrolled in can be "removed"."""
     added = [new[k] for k in new if k not in old]
     removed = [old[k] for k in old if k not in new and removable(k) and old[k].get('course') in enrolled
                and not aged(old[k], now_ts)]
     changed = []
     for key in new.keys() & old.keys():
-        fields = [f for f in COMPARED if old[key].get(f) != new[key].get(f)]
-        if fields:
-            changed.append(dict(new[key], changed=fields, before={f: old[key].get(f) for f in fields}))
+        # a field the previous version did not record yet is a baseline, not a change
+        moved = [f for f in fields if f in old[key] and old[key].get(f) != new[key].get(f)]
+        if moved:
+            changed.append(dict(new[key], changed=moved, before={f: old[key].get(f) for f in moved}))
     order = lambda item: (item.get('due') or 1 << 62, item['id'])  # noqa: E731
     return sorted(added, key=order), sorted(changed, key=order), sorted(removed, key=order)
 
@@ -401,9 +530,8 @@ def school_status(client, item, warnings):
     try:
         if kind == 'assign':
             reply = client.call('mod_assign_get_submission_status', {'assignid': instance})
-            attempt = (reply or {}).get('lastattempt') or {}
-            states = {((attempt.get(part) or {}).get('status')) for part in ('submission', 'teamsubmission')}
-            return 'submitted' if 'submitted' in states else 'open'
+            submitted, _ = submission_of(reply)
+            return 'submitted' if submitted else 'open'
         reply = client.call('mod_quiz_get_user_attempts', {'quizid': instance, 'status': 'finished'})
         return 'submitted' if (reply or {}).get('attempts') else 'open'
     except MoodleError as error:
@@ -450,10 +578,13 @@ def reminders(items, state, now_ts, tiers, timeline_ok, baseline, client=None, w
         elif item.get('todo') and timeline_ok:
             basis = 'known'
             item.pop('submitted', None)  # back in the timeline: reopened
-        elif item.get('submitted'):
+        elif item.get('submitted') is True:
             basis = None
         else:
-            status = school_status(client, item, warnings)
+            # If it is no longer in the timeline, double-check the school's record even when the saved status is False
+            # (the item may have been submitted since the last read, or carried over by a course warning).
+            status = ('open' if item.get('submitted') is False and item.get('todo')
+                      else school_status(client, item, warnings))
             if status == 'submitted':
                 item['submitted'] = True
             if status == 'open':
@@ -487,9 +618,43 @@ def remind_line(item, tz):
     return f"提醒：{item.get('course') or '未知课程'} · {item['title']}：{when(item['due'], tz)} 截止，{remaining(item['hours'])}{note}"
 
 
-def summary(first, added, changed, removed, upcoming, due_now, recovered, tz, days, brief=False, state_path=None):
+def grade_diff(old, new, read, now_ts):
+    """Grades of courses not read this time are not compared: they are neither new nor removed."""
+    def seen(grades):
+        return {k: v for k, v in grades.items() if v.get('course_id') in read}
+    seen_old, seen_new = seen(old), seen(new)
+    added = [seen_new[k] for k in seen_new if k not in seen_old]
+    removed = [seen_old[k] for k in seen_old if k not in seen_new]
+    changed = []
+    for key in seen_new.keys() & seen_old.keys():
+        moved = [f for f in GRADE_COMPARED if f in seen_old[key] and seen_old[key].get(f) != seen_new[key].get(f)]
+        if moved:
+            changed.append(dict(seen_new[key], changed=moved, before={f: seen_old[key].get(f) for f in moved}))
+    order = lambda g: (g.get('course') or '', bool(g.get('total')), g['title'], g['id'])  # noqa: E731
+    return sorted(added, key=order), sorted(changed, key=order), sorted(removed, key=order)
+
+
+def grade_lines(added, changed, removed):
+    lines = []
+    for g in added:
+        lines.append(('总分更新：' if g.get('total') else '新出分：') + describe_grade(g))
+    for g in changed:
+        if 'score' in g['changed']:
+            before = score_text(dict(g, score=g['before']['score'], percent=None if not isinstance(g['before']['score'], float)
+                                     or not g.get('out_of') else round(g['before']['score'] / g['out_of'] * 100, 1)))
+            lines.append(('总分更新：' if g.get('total') else '改分：') + describe_grade(g) + f'（原来 {before}）')
+        else:
+            lines.append('评语更新：' + describe_grade(g))
+    lines += ['成绩不再显示（可能被老师隐藏）：' + describe_grade(g) for g in removed]
+    return lines
+
+
+def summary(first, added, changed, removed, upcoming, due_now, recovered, tz, days, brief=False, state_path=None,
+            grades=((), (), ()), grade_baseline=None):
     """Chinese text for the owner. ``brief`` (quiet mode) leaves out "no change" and, after the baseline, the list."""
     lines = []
+    g_added, g_changed, g_removed = grades
+    singles = lambda gs: [g for g in gs if not g.get('total')]  # noqa: E731
     if recovered:
         lines.append(f"Moodle 已恢复正常读取。之前的问题（{recovered}）不用再处理。")
     lines += [remind_line(i, tz) for i in due_now]
@@ -497,16 +662,29 @@ def summary(first, added, changed, removed, upcoming, due_now, recovered, tz, da
         lines.append(f'第一次读取 Moodle：现在有 {len(upcoming)} 项在接下来 {days} 天内截止。')
         if state_path:
             lines.append(f'（如果每次都看到这一条，说明状态文件没有保存下来：{state_path}）')
-    elif added or changed or removed:
-        lines.append(f'Moodle 有变化：新增 {len(added)} 项，改动 {len(changed)} 项，消失 {len(removed)} 项。')
+    elif added or changed or removed or g_added or g_changed or g_removed:
+        parts = []
+        if added or changed or removed:
+            parts.append(f'新增 {len(added)} 项，改动 {len(changed)} 项，消失 {len(removed)} 项')
+        if singles(g_added) or singles(g_changed) or singles(g_removed):
+            parts.append(f'新出分 {len(singles(g_added))} 项，成绩或评语改动 {len(singles(g_changed))} 项'
+                         + (f'，成绩消失 {len(singles(g_removed))} 项' if singles(g_removed) else ''))
+        elif g_added or g_changed or g_removed:
+            parts.append('课程总分有更新')
+        lines.append('Moodle 有变化：' + '；'.join(parts) + '。')
         lines += ['新增：' + describe(i, tz) for i in added]
         for i in changed:
             before = i['before']
             note = f"（原来 {when(before['due'], tz)}）" if 'due' in i['changed'] else ''
+            if 'submitted' in i['changed']:
+                note += f"（提交状态：{submitted_text(before['submitted'])} → {submitted_text(i.get('submitted'))}）"
             lines.append('改动：' + describe(i, tz) + note)
         lines += ['消失（可能被老师删除或隐藏）：' + describe(i, tz) for i in removed]
+        lines += grade_lines(g_added, g_changed, g_removed)
     elif not brief and not due_now and not recovered:
         lines.append('Moodle 没有变化。')
+    if grade_baseline is not None:
+        lines.append(f'开始读成绩：已有 {grade_baseline} 项成绩，先记下来，以后出新分或老师改评语会告诉你。')
     if upcoming and (first or not brief):
         lines.append(f'接下来 {days} 天：')
         lines += ['- ' + describe(i, tz) for i in upcoming]
@@ -646,7 +824,7 @@ def watch(args, site, token, tz, state_path, problem=None):
             raise MoodleError(bad.error) from None
         client = Moodle(site, token, budget=args.budget_seconds)
         try:
-            items, read_warnings, failed, failed_courses, enrolled = collect(client, site, now, days)
+            items, grades, read, read_warnings, failed, failed_courses, enrolled = collect(client, site, now, days)
         except (KeyError, TypeError, AttributeError, ValueError):
             raise MoodleError('bad_response') from None
     except MoodleError as error:
@@ -655,8 +833,13 @@ def watch(args, site, token, tz, state_path, problem=None):
     first = 'checked_at' not in state
     old = state.get('items', {})
     items = keep_unread(old, items, failed, failed_courses, now.timestamp())
+    old_grades = state.get('grades', {}) if state.get('grade_format') == GRADE_FORMAT else None
+    if old_grades is not None:  # courses not read this time keep their grades
+        grades.update({k: v for k, v in old_grades.items() if v.get('course_id') not in read and k not in grades})
     timeline_ok = 'timeline' not in failed
     added, changed, removed = ([], [], []) if first else diff(old, items, enrolled, now.timestamp())
+    grade_changes = ([], [], []) if old_grades is None else grade_diff(old_grades, grades, read, now.timestamp())
+    graded = old_grades is not None or bool(read)  # a run that read no grades at all is not a baseline
     try:
         due_now, record = reminders(items, state, now.timestamp(), tiers, timeline_ok, first, client, warnings)
     except MoodleError as error:
@@ -665,13 +848,20 @@ def watch(args, site, token, tz, state_path, problem=None):
     upcoming = sorted((i for i in items.values() if i.get('due') and now.timestamp() <= i['due'] <= horizon),
                       key=lambda i: (i['due'], i['id']))
     recovered = (state.get('last_error') or {}).get('code') if (state.get('last_error') or {}).get('notified_at') else None
-    changed_any = first or bool(added or changed or removed)
-    result = {'ok': True, 'first_run': first, 'changed': changed_any, 'notify': changed_any or bool(due_now or recovered),
+    baseline = sum(1 for g in grades.values() if not g.get('total')) if old_grades is None and graded else None
+    changed_any = first or bool(added or changed or removed or any(grade_changes))
+    result = {'ok': True, 'first_run': first, 'changed': changed_any,
+              'notify': changed_any or bool(due_now or recovered or baseline is not None),
               'summary': summary(first, added, changed, removed, upcoming, due_now, recovered, tz, args.days,
-                                 brief=args.quiet, state_path=state_path if first else None),
+                                 brief=args.quiet, state_path=state_path if first else None,
+                                 grades=grade_changes, grade_baseline=baseline),
               'reminders': due_now, 'recovered': recovered, 'added': added, 'updated': changed, 'removed': removed,
-              'upcoming': upcoming, 'warnings': warnings}
-    new_state = {'checked_at': int(now.timestamp()), 'items': items, 'reminded': record, 'done': state.get('done') or {}}
+              'upcoming': upcoming, 'grades': dict(zip(('added', 'updated', 'removed'), grade_changes)),
+              'warnings': warnings}
+    new_state = {'checked_at': int(now.timestamp()), 'items': items, 'grades': grades, 'reminded': record,
+                 'done': state.get('done') or {}}
+    if graded:
+        new_state['grade_format'] = GRADE_FORMAT
     return save(state_path, new_state, result, args)
 
 
