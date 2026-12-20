@@ -14,9 +14,9 @@ from urllib.parse import urlsplit
 
 AGENTS = ("hermes", "openclaw", "generic")
 READ_TOOLS = ["health", "summary", "morning_brief", "kpi_report", "weekly_digest", "moodle_reconciliation", "list_items", "get_item", "list_tags",
-              "list_mail", "get_mail", "mail_digest", "mail_feed", "acknowledge_mail_feed", "list_conflicts", "list_drafts",
+              "list_mail", "get_mail", "mail_digest", "list_conflicts", "list_drafts",
               "list_notifications", "calendar_events"]
-WRITE_TOOLS = ["study_block_checkin", "generate_plan", "create_draft", "sync"]
+WRITE_TOOLS = ["mail_feed", "acknowledge_mail_feed", "study_block_checkin", "generate_plan", "create_draft", "sync"]
 ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
 CONSUMER = re.compile(r"^[a-z][a-z0-9-]{1,31}$")
 
@@ -60,6 +60,9 @@ def generic_fragment(url, env):
 def skill(consumer, write):
     allowed = "可以生成排程草稿、创建草稿和触发同步，但**不能确认草稿**，确认留给我本人。" if write else "只读：不要尝试修改任何东西。"
     checkin = "，我回答后按我的原话调用 `study_block_checkin` 记录，不要替我猜" if write else "（只读令牌不能记录打卡）"
+    mail_line = (f"- `mail_feed(consumer=\"{consumer}\")` 读到 `has_more=false`，每页都汇报给我之后再\n"
+                 f"  `acknowledge_mail_feed(consumer=\"{consumer}\", cursor=该页 next_cursor, expected_cursor=该页 cursor)`。哪页失败就停在哪页。\n"
+                 if write else "")
     return f"""---
 name: academic-os
 description: 读取我的 Academic OS（课程截止、学习安排、学校邮件），给出提醒和每日/每周摘要。
@@ -74,9 +77,7 @@ description: 读取我的 Academic OS（课程截止、学习安排、学校邮�
 - `morning_brief`：每天 08:30 调一次，把 `text` 发给我；`missed_checkins` 不为空时问我昨天那几块做完没有{checkin}。
 - `weekly_digest`：已逾期、72 小时内、7 天内截止，含学校提交状态和“缺交”清单。
 - `list_items(view="formal")`、`get_item(item_id)`：事项详情。
-- `mail_feed(consumer="{consumer}")` 读到 `has_more=false`，每页都汇报给我之后再
-  `acknowledge_mail_feed(consumer="{consumer}", cursor=该页 next_cursor, expected_cursor=该页 cursor)`。哪页失败就停在哪页。
-- `kpi_report(days=7)`：每周一给我看一次。
+{mail_line}- `kpi_report(days=7)`：每周一给我看一次。
 
 ## 规则
 - {allowed}
@@ -116,7 +117,7 @@ def render(agent, url, env="ACADEMIC_OS_TOKEN", consumer=None, write=False):
         files["mcp.json"] = json.dumps(generic_fragment(url, env), ensure_ascii=False, indent=2) + "\n"
     token_name = f"{agent}-cloud"
     return {
-        "agent": agent, "url": url, "consumer": consumer, "token_variable": env,
+        "agent": agent, "url": url, "consumer": consumer, "token_variable": env, "write": bool(write),
         "token_command": f"token --name {token_name} --scopes {' '.join(scopes(write))}",
         "revoke_command": f"token-revoke --name {token_name}",
         "files": files, "check": check_commands(url, env),
@@ -148,7 +149,8 @@ MAIL_PROMPT = ("你是我的学业助手，本轮由 Academic OS 预检唤醒，
 SILENT = {"hermes": "[SILENT]", "openclaw": "NO_REPLY"}
 BRIEF_PROMPT = ("调用 academic-os 的 morning_brief（本轮消息已附带早报时直接用附带的），把早报原样发给我。"
                 "missed_checkins 里昨天没打卡的学习块逐个问我做完没有；我回答后按我的原话调用 "
-                "study_block_checkin(item_id, start, done)，不要替我猜，我没回答的不要记。")
+                "study_block_checkin(item_id, start, done)，不要替我猜，我没回答的不要记。"
+                "没有要告诉我的就回复 {silent}。")
 
 
 def wake_script():
@@ -165,14 +167,24 @@ def wake_files(kit):
     files = {"wake/config.example.json": json.dumps({"url": kit["url"], "token": "<粘贴令牌，不要提交到 Git>", "consumer": consumer},
                                                      ensure_ascii=False, indent=2) + "\n"}
     if kit["agent"] == "openclaw":
-        for name, mode, extra in (("openclaw-trigger.js", "mail", ""), ("openclaw-brief-trigger.js", "morning brief", " --mode brief")):
+        triggers = (("openclaw-brief-trigger.js", "morning brief", " --mode brief"),)
+        if kit.get("write"):
+            triggers = (("openclaw-trigger.js", "mail", ""),) + triggers
+        for name, mode, extra in triggers:
             files["wake/" + name] = OPENCLAW_TRIGGER.format(mode=mode, wake=WAKE_NAME, consumer=consumer, extra=extra)
     return files
 
 
 def schedule_readme(kit, bundled):
     consumer, home = kit["consumer"], WAKE_HOME
+    write = bool(kit.get("write"))
     run = f"python3 {home}/{WAKE_NAME}"
+    self_check = f"{run}" if write else f"{run} --mode brief"
+    mode_lines = (
+        [f"- 默认 `--mode mail`：新采集的邮件、Google 授权问题、Academic OS 不可达（每 6 小时最多提醒一次）时唤醒。consumer 是 `{consumer}`。"]
+        if write else
+        ["- 只读接入包只含每日早报（`--mode brief`）；邮件流需要 sync 权限推进游标，如需邮件流预检请加 `--write` 重新生成接入包。"]
+    )
     lines = ["## 预检与定时（没有新内容时不唤醒模型）", "",
              f"`wake/{WAKE_NAME}` 只用 Python 标准库（3.8+），Linux、macOS、Windows 都能跑。最后一行输出永远是 "
              "`{\"wakeAgent\": true|false, \"context\": ...}`，令牌不会出现在任何输出、日志或状态文件里。"
@@ -181,37 +193,57 @@ def schedule_readme(kit, bundled):
              "把 `wake/config.example.json` 复制成同目录的 `config.json` 并填入令牌。",
              f"2. 只让自己能读：Linux/macOS `chmod 600 {home}/config.json`；Windows "
              "`icacls \"%USERPROFILE%\\.academic-os-agent\\config.json\" /inheritance:r /grant:r \"%USERNAME%:F\"`。",
-             f"3. 自检：`{run} --check`，再跑一次 `{run}`，最后一行应是 `{{\"wakeAgent\": ...}}`。", "",
-             f"- 默认 `--mode mail`：新采集的邮件、Google 授权问题、Academic OS 不可达（每 6 小时最多提醒一次）时唤醒。consumer 是 `{consumer}`。",
+             f"3. 自检：`{run} --check`，再跑一次 `{self_check}`，最后一行应是 `{{\"wakeAgent\": ...}}`。", "",
+             *mode_lines,
              "- `--mode brief`：每天 08:30 取 `morning_brief`，没有学习块、截止、逾期未提交、待打卡、待核对邮件和健康问题（包括还没有任何来源同步成功）时不唤醒；"
              "有昨天没打卡的块时，context 里带上 item_id 和 start，Agent 问你以后按你的原话调用 `study_block_checkin`。",
              "- 打卡要写入，令牌需要 draft 范围（生成接入包时加 `--write`）；只读令牌下 Agent 只提醒，不记录。",
              "- 环境变量 `ACADEMIC_OS_MCP_URL`、`ACADEMIC_OS_TOKEN` 优先于 config.json；`--config`、`--state`、`--consumer` 可以改默认值。", ""]
     if kit["agent"] == "hermes":
+        hermes_cmds = [
+            f"hermes cron create \"daily at 8:30am\" '{BRIEF_PROMPT.format(silent=SILENT['hermes'])}' "
+            "--name academic-os-daily --deliver <渠道>",
+        ]
+        if write:
+            hermes_cmds = [
+                f"cp wake/{WAKE_NAME} ~/.hermes/scripts/{WAKE_NAME}",
+                f"hermes cron create \"every 2m\" '{MAIL_PROMPT.format(consumer=consumer, silent=SILENT['hermes'])}' --script {WAKE_NAME} "
+                "--name academic-os-mail --deliver <渠道>",
+            ] + hermes_cmds
         lines += ["### Hermes：`hermes cron`", "",
                   f"Hermes 的 `--script` 只能是 `~/.hermes/scripts/` 里的一个文件，不能带参数，把 `{WAKE_NAME}` 复制过去。"
                   "令牌只放在 `~/.hermes/.env`（`ACADEMIC_OS_TOKEN=…`），再在 `~/.hermes/config.yaml` 的 `terminal` 段里加 "
                   "`env_passthrough: [ACADEMIC_OS_TOKEN]`，cron 脚本才读得到它；上面目录里的 config.json 只留 "
                   f"`url` 和 `\"consumer\": \"{consumer}\"`，删掉 `token`，不要再存第二份明文。"
-                  "Hermes 只在回复里有 `[SILENT]` 时不投递（2026-12-15 核对 Hermes cron 文档）。提示词全文见仓库 docs/HERMES-REMOTE.md 第 5 步。", "",
+                  "Hermes 只在回复里有 `[SILENT]` 时不投递（2026-12-15 核对 Hermes cron 文档）。提示词全文见仓库 docs/HERMES-REMOTE.md 第 5 步。"
+                  if write else
+                  "令牌只放在 `~/.hermes/.env`（`ACADEMIC_OS_TOKEN=…`）。"
+                  "Hermes 只在回复里有 `[SILENT]` 时不投递（2026-12-15 核对 Hermes cron 文档）。", "",
                   "```bash",
-                  f"cp wake/{WAKE_NAME} ~/.hermes/scripts/{WAKE_NAME}",
-                  f"hermes cron create \"every 2m\" '{MAIL_PROMPT.format(consumer=consumer, silent=SILENT['hermes'])}' --script {WAKE_NAME} "
-                  "--name academic-os-mail --deliver <渠道>",
-                  f"hermes cron create \"daily at 8:30am\" '{BRIEF_PROMPT}' "
-                  "--name academic-os-daily --deliver <渠道>",
+                  *hermes_cmds,
                   "```", ""]
     elif kit["agent"] == "openclaw":
+        openclaw_cmds = [
+            "openclaw automations add --name academic-os-brief --cron \"30 8 * * *\" --tz Asia/Shanghai "
+            f"--trigger-script {home}/openclaw-brief-trigger.js --session isolated "
+            f"--message '{BRIEF_PROMPT.format(silent=SILENT['openclaw'])}' --announce --channel feishu --to \"<会话 ID>\"",
+        ]
+        if write:
+            openclaw_cmds = [
+                f"openclaw automations add --name academic-os-mail --every 2m --trigger-script {home}/openclaw-trigger.js "
+                f"--session isolated --message '{MAIL_PROMPT.format(consumer=consumer, silent=SILENT['openclaw'])}' "
+                "--announce --channel feishu --to \"<会话 ID>\"",
+            ] + openclaw_cmds
+        trigger_note = (
+            f"把 `wake/openclaw-trigger.js`、`wake/openclaw-brief-trigger.js` 也放进 `{home}`。`--trigger-script` 先跑预检，"
+            if write else
+            f"把 `wake/openclaw-brief-trigger.js` 也放进 `{home}`。`--trigger-script` 先跑预检，"
+        )
         lines += ["### OpenClaw：`openclaw automations`（`openclaw cron` 是它的别名）", "",
-                  f"把 `wake/openclaw-trigger.js`、`wake/openclaw-brief-trigger.js` 也放进 `{home}`。`--trigger-script` 先跑预检，"
+                  trigger_note +
                   "返回 `fire: false` 时不启动模型；`context` 会追加到这一轮的消息里。`--announce --channel --to` 把结果发到你的 IM。", "",
                   "```bash",
-                  f"openclaw automations add --name academic-os-mail --every 2m --trigger-script {home}/openclaw-trigger.js "
-                  f"--session isolated --message '{MAIL_PROMPT.format(consumer=consumer, silent=SILENT['openclaw'])}' "
-                  "--announce --channel feishu --to \"<会话 ID>\"",
-                  "openclaw automations add --name academic-os-brief --cron \"30 8 * * *\" --tz Asia/Shanghai "
-                  f"--trigger-script {home}/openclaw-brief-trigger.js --session isolated "
-                  f"--message '{BRIEF_PROMPT}' --announce --channel feishu --to \"<会话 ID>\"",
+                  *openclaw_cmds,
                   "```", "",
                   "已核实（OpenClaw 文档 automation/cron-jobs 及其 schedules、payloads 页，核对日期 2026-12-15）："
                   "`--every`、`--cron`、`--tz`（不能和 `--every` 同用）；`--trigger-script` 可以加在 `--every` 和 `--cron` 计划上，"
@@ -221,24 +253,37 @@ def schedule_readme(kit, bundled):
                   "**未核实**：`--announce --channel --to` 在文档里只出现在 `automations create … --command` 的例子里，"
                   "和 `add … --message` 一起用的写法没有文档例子，文档也没写 `add` 和 `create` 的关系；飞书、QQ（`qqbot`）、钉钉的 "
                   "`--channel` 取值和 `--to` 格式（钉钉没有官方插件）；Windows 上 `exec()` 用哪个 shell；老版本是否支持 `--trigger-script`。", ""]
+    cron_lines = ([f"*/2 * * * * {run} >> {home}/wake.log 2>&1"] if write else []) + [
+        f"30 8 * * * {run} --mode brief >> {home}/wake.log 2>&1"
+    ]
+    systemd_lines = (
+        ["```ini", "# ~/.config/systemd/user/academic-os-wake.service", "[Service]", "Type=oneshot",
+         f"ExecStart=/usr/bin/python3 %h/.academic-os-agent/{WAKE_NAME}", "",
+         "# ~/.config/systemd/user/academic-os-wake.timer", "[Timer]", "OnCalendar=*:0/2", "Persistent=true", "",
+         "[Install]", "WantedBy=timers.target", "```", "",
+         "`systemctl --user enable --now academic-os-wake.timer`。早报另建一对 `academic-os-brief.service/.timer`，"
+         "`ExecStart` 加 `--mode brief`，`OnCalendar=*-*-* 08:30:00`。"]
+        if write else
+        ["```ini", "# ~/.config/systemd/user/academic-os-brief.service", "[Service]", "Type=oneshot",
+         f"ExecStart=/usr/bin/python3 %h/.academic-os-agent/{WAKE_NAME} --mode brief", "",
+         "# ~/.config/systemd/user/academic-os-brief.timer", "[Timer]", "OnCalendar=*-*-* 08:30:00", "Persistent=true", "",
+         "[Install]", "WantedBy=timers.target", "```", "",
+         "`systemctl --user enable --now academic-os-brief.timer`。"]
+    )
+    schtasks_lines = (
+        ["schtasks /Create /TN \"AcademicOS\\wake\" /SC MINUTE /MO 2 /TR $gate"] if write else []
+    ) + ["schtasks /Create /TN \"AcademicOS\\brief\" /SC DAILY /ST 08:30 /TR \"$gate --mode brief\""]
     lines += ["### Linux：cron 或 systemd timer", "",
               "其它 Agent（或想让系统调度）时，用 `--on-wake` 或 config.json 里的 `on_wake` 指定被唤醒时运行的命令，"
               "唤醒原因放在环境变量 `ACADEMIC_OS_WAKE_CONTEXT` 里，令牌不会传给它。", "",
               "```bash", "crontab -e",
-              f"*/2 * * * * {run} >> {home}/wake.log 2>&1",
-              f"30 8 * * * {run} --mode brief >> {home}/wake.log 2>&1", "```", "",
+              *cron_lines, "```", "",
               "systemd 用户级定时器（`loginctl enable-linger $USER` 后退出登录也会跑）：", "",
-              "```ini", "# ~/.config/systemd/user/academic-os-wake.service", "[Service]", "Type=oneshot",
-              f"ExecStart=/usr/bin/python3 %h/.academic-os-agent/{WAKE_NAME}", "",
-              "# ~/.config/systemd/user/academic-os-wake.timer", "[Timer]", "OnCalendar=*:0/2", "Persistent=true", "",
-              "[Install]", "WantedBy=timers.target", "```", "",
-              "`systemctl --user enable --now academic-os-wake.timer`。早报另建一对 `academic-os-brief.service/.timer`，"
-              "`ExecStart` 加 `--mode brief`，`OnCalendar=*-*-* 08:30:00`。", "",
+              *systemd_lines, "",
               "### Windows：任务计划程序", "",
               "```powershell",
               f"$gate = \"py -3 `\"$env:USERPROFILE\\.academic-os-agent\\{WAKE_NAME}`\"\"",
-              "schtasks /Create /TN \"AcademicOS\\wake\" /SC MINUTE /MO 2 /TR $gate",
-              "schtasks /Create /TN \"AcademicOS\\brief\" /SC DAILY /ST 08:30 /TR \"$gate --mode brief\"",
+              *schtasks_lines,
               "```", ""]
     return lines
 
