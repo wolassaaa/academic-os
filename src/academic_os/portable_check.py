@@ -82,7 +82,6 @@ def diagnose():
     from .core import Core
     from .db import Database
     from .exports import write_summary
-    from .model_gateway import DisabledModelGateway
     from .runtime import Runtime
     from .sources import moodle_command
     from .connections import Connections
@@ -207,7 +206,12 @@ def diagnose():
         result = subprocess.run(moodle_command(), input="{}", capture_output=True, text=True, encoding="utf-8", timeout=30)
         assert result.returncode == 0
         assert json.loads(result.stdout)["complete"] is False
-        assert DisabledModelGateway().analyze({"request_id": "check"})["status"] == "disabled"
+        try:
+            Settings(data_dir=Path(directory) / "model-check", model={"enabled": True})
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("model_enabled_accepted")
         checks += ["isolated_moodle_subprocess", "model_disabled"]
     print(json.dumps({"ok": True, "checks": checks}, ensure_ascii=False))
     return 0

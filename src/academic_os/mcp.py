@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import quote, urlsplit
 
 import httpx
 from mcp.server.fastmcp import FastMCP
@@ -23,11 +23,34 @@ def _check_loopback(base_url):
 
 
 class APIProxy:
-    def __init__(self, base_url, token, transport=None):
-        _check_loopback(base_url)
+    def __init__(self, base_url, token, transport=None, locate=None):
         if not token:
             raise ValueError('An agent token is required')
-        self.client = httpx.Client(base_url=base_url.rstrip('/') + '/api/v1/', headers={'Authorization': 'Bearer ' + token}, timeout=30, follow_redirects=False, trust_env=False, transport=transport)
+        self._connect(base_url, locate, transport, {'Authorization': 'Bearer ' + token})
+
+    def _connect(self, base_url, locate, transport, headers=None):
+        """Without a fixed ``base_url``, ``locate`` returns the verified running instance's URL (or None). It is asked
+        on the first call and again after a connection error, so a backend that starts later or restarts on another
+        port is found, and no call (or token) goes to a port another program may own."""
+        if base_url or not locate:
+            _check_loopback(base_url or '')
+        self.locate, self.located, self.locating = locate, bool(base_url), threading.Lock()
+        self.client = httpx.Client(base_url=(base_url or 'http://127.0.0.1').rstrip('/') + '/api/v1/', headers=headers, timeout=30, follow_redirects=False, trust_env=False, transport=transport)
+
+    def _ready(self):
+        with self.locating:
+            if not self.located:
+                base_url = self.locate()
+                if not base_url:
+                    return False
+                _check_loopback(base_url)
+                self.client.base_url = base_url.rstrip('/') + '/api/v1/'
+                self.located = True
+            return True
+
+    def _lost(self):
+        if self.locate:
+            self.located = False
 
     def _auth_headers(self):
         return {}
@@ -35,20 +58,22 @@ class APIProxy:
     def request(self, method, path, body=None, key=None):
         headers = {'Idempotency-Key': key} if key else {}
         headers.update(self._auth_headers())
+        if not self._ready():
+            return {'error': 'management_api_unreachable'}
         try:
             response = self.client.request(method, path.lstrip('/'), json=body, headers=headers)
             if response.status_code >= 300:
                 return {'error': 'business_api_error', 'http_status': response.status_code, 'detail': response.json() if response.headers.get('content-type', '').startswith('application/json') else None}
             return response.json() if response.headers.get('content-type', '').startswith('application/json') else {'text': response.text}
         except httpx.HTTPError:
+            self._lost()
             return {'error': 'management_api_unreachable'}
 
 
 class ForwardingProxy(APIProxy):
     """Gateway proxy: each call carries the caller's own agent token, so business scopes and revocation apply unchanged."""
-    def __init__(self, base_url, transport=None):
-        _check_loopback(base_url)
-        self.client = httpx.Client(base_url=base_url.rstrip('/') + '/api/v1/', timeout=30, follow_redirects=False, trust_env=False, transport=transport)
+    def __init__(self, base_url, transport=None, locate=None):
+        self._connect(base_url, locate, transport)
         self.local = threading.local()
 
     def caller_headers(self):
@@ -84,9 +109,12 @@ class ForwardingProxy(APIProxy):
 
     def check_token(self, token):
         """True/False for a token the business API accepts for read; None when the management API is unreachable."""
+        if not self._ready():
+            return None
         try:
             response = self.client.get('health', headers={'Authorization': 'Bearer ' + token})
         except httpx.HTTPError:
+            self._lost()
             return None
         return response.status_code == 200
 
@@ -120,10 +148,10 @@ class BearerGate:
         await self.app(scope, receive, send)
 
 
-def create_gateway_app(base_url, cache_seconds=30, transport=None):
+def create_gateway_app(base_url, cache_seconds=30, transport=None, locate=None):
     """Resident Streamable HTTP MCP app for an agent on another host (expose via tailnet-only proxy, never the management port)."""
     from mcp.server.transport_security import TransportSecuritySettings
-    proxy = ForwardingProxy(base_url, transport=transport)
+    proxy = ForwardingProxy(base_url, transport=transport, locate=locate)
     # Bearer auth replaces Host allow-listing: a tailnet proxy presents its own host name.
     server = build_server(proxy, stateless_http=True, json_response=True,
                           transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False))
@@ -146,16 +174,11 @@ def build_server(proxy, allow_confirm=False, **settings):
         return proxy.request('GET', f'/kpi?days={int(days)}')
 
     @server.tool()
-    def replay_report(from_date: str, to_date: str) -> dict:
-        """Read-only semester replay between two local dates (YYYY-MM-DD, inclusive): every formal deadline with when
-        Academic OS first saw it and the lead time, missed-deadline candidates (R1), Moodle coverage (R2), mail candidate
-        precision (R4) and a weekly planner replay (R5). Parts without data say not_measured and why."""
-        return proxy.request('GET', '/replay?' + urlencode({'from': from_date, 'to': to_date}))
-
-    @server.tool()
     def morning_brief() -> dict:
-        """The 08:30 brief in one call: today's study blocks, deadlines within 72 h, yesterday's blocks without a
-        check-in, mail waiting for review and one health line. 'text' is ready to send; it is short on a quiet day."""
+        """The 08:30 brief in one call: today's study blocks, deadlines within 72 h, work past due and not submitted
+        (up to local day 3), yesterday's blocks without a check-in, mail waiting for review and one health line.
+        'text' is ready to send; it is short on a quiet day. When a source has never synced or its latest read failed
+        or is out of date, the health line says so: an empty list then does not mean there is no homework."""
         return proxy.request('GET', '/brief/morning')
 
     @server.tool()
@@ -201,11 +224,6 @@ def build_server(proxy, allow_confirm=False, **settings):
     def calendar_events() -> list | dict:
         """Read cached external calendar events for availability and review."""
         return proxy.request('GET', '/calendar-events')
-
-    @server.tool()
-    def model_spec() -> dict:
-        """Read the reserved model contract. Model analysis is disabled."""
-        return proxy.request('GET', '/model/spec')
 
     @server.tool()
     def list_mail(limit: int = 100, offset: int = 0, query: str = '') -> list | dict:
@@ -321,20 +339,24 @@ def main(argv=None):
     parser.add_argument('--http-port', type=int, help='Serve the token-forwarding Streamable HTTP gateway on 127.0.0.1:PORT instead of stdio')
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.WARNING)  # stderr; stdout belongs to MCP.
-    base_url = args.base_url
+    base_url, locate = args.base_url, None
     if not base_url:
-        from .config import Settings
-        port = Settings.load(args.config).port if args.config.exists() else 8765
-        base_url = f'http://127.0.0.1:{port}'
+        from . import portable
+
+        def locate():
+            # The desktop launcher may run on a temporary port recorded only in data/runtime.json; the configured port
+            # may then belong to another program. Only an instance that proves it owns this data folder is called.
+            instance = portable.running_instance(args.config) if args.config.exists() else None
+            return f"http://127.0.0.1:{instance['port']}" if instance else None
     if args.http_port:
         import uvicorn
-        uvicorn.run(create_gateway_app(base_url), host='127.0.0.1', port=args.http_port, log_level='warning', access_log=False, proxy_headers=False)
+        uvicorn.run(create_gateway_app(base_url, locate=locate), host='127.0.0.1', port=args.http_port, log_level='warning', access_log=False, proxy_headers=False)
         return
     token = os.environ.get('ACADEMIC_OS_TOKEN')
     if args.token_ref:
         from .security import SecretStore
         token = SecretStore().get(args.token_ref)
-    proxy = APIProxy(base_url, token)
+    proxy = APIProxy(base_url, token, locate=locate)
     try:
         build_server(proxy, args.allow_confirm).run(transport='stdio')
     finally:

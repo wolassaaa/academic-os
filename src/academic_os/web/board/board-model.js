@@ -95,7 +95,26 @@
       if(state==='next')next=block;return block;});
     return {blocks,total:blocks.length,remaining:blocks.filter(b=>b.state!=='done').length,next};
   }
-  const api={partition,filter,due,courseKey,courseName,validDate,validDay,rangeDates,timeProgress,deadlineState,statusFacts,formal,history,submissionFollowup,closedLabel,studyBlocks};
+  // Board status helpers: a dead backend shows when its data stopped; no session is not an expired one.
+  // Data from an earlier local day carries its date (a tab left open overnight), so it never looks minutes old.
+  function staleStamp(readAt,timezone,now=new Date()){
+    const d=validDate(readAt);if(!d)return '连不上';
+    const format=options=>new Intl.DateTimeFormat('zh-CN',{timeZone:timezone,...options}).format;
+    const day=format({year:'numeric',month:'numeric',day:'numeric'}),date=day(d)===day(now)?'':format({month:'numeric',day:'numeric'})(d)+' ';
+    return '连不上 · 数据停在 '+date+format({hour:'2-digit',minute:'2-digit',hourCycle:'h23'})(d);
+  }
+  function authNotice(code,hadSession){return code==='setup'?'先在工作台初始化账户。':hadSession?'登录已过期，请重新登录。':'请先登录。';}
+  // Same shape the workbench accepts as next= (app.js nextPage); anything else falls back to the board.
+  function loginHref(pathname,search){
+    let page=String(pathname||'');if(page.endsWith('/board/'))page+='index.html';
+    if(!/^\/board\/[a-z-]+\.html$/.test(page))return '/?'+new URLSearchParams({next:'/board/index.html'});
+    const query=/^\?[\w%=&.*~+-]+$/.test(search||'')?search:'';
+    return '/?'+new URLSearchParams({next:page+query});
+  }
+  // 'none' only when health was read and no assignment or mail source has ever been read successfully. Same rule as the
+  // morning brief (brief.source_gap): jobs, notices, calendars, Google connection tests and local files do not count.
+  function sourceCoverage(health){if(!health||!Array.isArray(health.sources))return 'unknown';return health.sources.some(s=>s&&typeof s.id==='string'&&!/^(job|notify|calendar|google|local):/.test(s.id)&&!!s.last_success)?'some':'none';}
+  const api={partition,filter,due,courseKey,courseName,validDate,validDay,rangeDates,timeProgress,deadlineState,statusFacts,formal,history,submissionFollowup,closedLabel,studyBlocks,staleStamp,authNotice,loginHref,sourceCoverage};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   else root.AcademicBoardModel=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

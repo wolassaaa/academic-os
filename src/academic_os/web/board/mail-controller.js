@@ -2,7 +2,8 @@
   'use strict';
   const A=root.AcademicMailAdapter,M=root.AcademicBoardModel,main=document.querySelector('main'),status=document.querySelector('.mail-status-text'),refresh=document.querySelector('.mail-refresh'),login=document.querySelector('.mail-login');
   const isDetail=location.pathname.endsWith('mail-detail.html'),params=new URLSearchParams(location.search);
-  let generation=0,good=null,goodQuery='',zone='UTC';
+  let generation=0,good=null,goodQuery='',zone='UTC',signedIn=false;
+  const loginHref=()=>M.loginHref(location.pathname,location.search);
   let query={q:params.get('q')||'',account:params.get('account')||'',review:params.get('review')||'all',date_mode:params.get('date_mode')||'all',start:params.get('start')||'',end:params.get('end')||'',offset:Number(params.get('offset')||0)};
   const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null){if(text instanceof Node)n.append(text);else n.textContent=text;}return n;};
   function link(text,url,cls='button'){const n=el('a',cls,text);n.href=url;return n;}
@@ -67,14 +68,14 @@
     if(!good||goodQuery!==signature){if(list)list.replaceChildren();if(pager)pager.replaceChildren();if(detail)detail.replaceChildren();main.hidden=!form;}else document.body.dataset.serviceState='refreshing';
     try{
       const data=isDetail?await A.detail(params.get('key')):await A.list(requestQuery);if(ticket!==generation)return;
-      good=data;goodQuery=signature;user(data.username);document.querySelector('.sync-status').textContent='本地阅读';if(isDetail)renderDetail(data);else renderList(data);
+      good=data;goodQuery=signature;signedIn=true;user(data.username);document.querySelector('.sync-status').textContent='本地阅读';if(isDetail)renderDetail(data);else renderList(data);
       main.hidden=false;document.body.dataset.serviceState='ready';status.textContent='本页读取 '+date(new Date().toISOString())+' · '+zone+(isDetail&&data.canReview?' · 可逐条核对':' · 仅阅读已收集邮件');
       if(!isDetail)history.replaceState(null,'','mail.html?'+qs());root.AcademicMotion?.panel(main);
     }catch(e){
       if(ticket!==generation)return;
-      if(['auth','remote'].includes(e.code)){root.AcademicMailReview?.expire();good=null;goodQuery='';main.hidden=true;list?.replaceChildren();detail?.replaceChildren();user('我的空间');login.hidden=false;login.textContent=e.code==='remote'?'返回只读看板':'前往登录';login.href=e.code==='remote'?'index.html':'/';document.body.dataset.serviceState='expired';}
+      if(['auth','remote'].includes(e.code)){root.AcademicMailReview?.expire();good=null;goodQuery='';main.hidden=true;list?.replaceChildren();detail?.replaceChildren();user('我的空间');login.hidden=false;login.textContent=e.code==='remote'?'返回只读看板':'前往登录';login.href=e.code==='remote'?'index.html':loginHref();document.body.dataset.serviceState='expired';}
       else document.body.dataset.serviceState=good&&goodQuery===signature?'stale':'error';
-      const reasons={auth:'登录已过期，请重新登录。',remote:'远程看板不展示邮件原文，请在本地工作台阅读。',missing:'找不到这封邮件，原链接可能已失效。',invalid:'筛选参数不完整，请返回邮件列表调整。',schema:'邮件数据格式不完整，请刷新核对。',offline:'连接失败，请检查本地服务后重试。'};
+      const reasons={auth:M.authNotice('auth',signedIn),remote:'远程看板不展示邮件原文，请在本地工作台阅读。',missing:'找不到这封邮件，原链接可能已失效。',invalid:'筛选参数不完整，请返回邮件列表调整。',schema:'邮件数据格式不完整，请刷新核对。',offline:'连接失败，请检查本地服务后重试。'};
       status.textContent=(reasons[e.code]||'邮件读取失败，请稍后重试。')+(good&&goodQuery===signature?' 已保留上次读取结果，数据可能过期。':'');
     }finally{if(ticket===generation){refresh.disabled=false;root.AcademicMailReview?.setEnabled();}}
     root.AcademicMailView={state:document.body.dataset.serviceState,offset:query.offset};return document.body.dataset.serviceState==='ready'?good:null;
@@ -83,6 +84,6 @@
   root.AcademicMailRender=()=>{if(good&&isDetail)renderDetail(good);};
   root.AcademicMailApplyReview=receipt=>{if(!good?.linked_items)return false;const old=good.linked_items.find(i=>i.id===receipt.id);if(!old||old.version>receipt.version)return false;good.linked_items=good.linked_items.map(i=>i.id===receipt.id?receipt:i);renderDetail(good);return true;};
   root.AcademicMailRefresh=load;
-  root.AcademicMailExpire=()=>{++generation;good=null;goodQuery='';main.hidden=true;detail?.replaceChildren();list?.replaceChildren();user('我的空间');root.AcademicMailReview?.expire();login.hidden=false;login.textContent='前往登录';login.href='/';document.body.dataset.serviceState='expired';status.textContent='登录已过期，请重新登录。';refresh.disabled=false;};
+  root.AcademicMailExpire=()=>{++generation;good=null;goodQuery='';main.hidden=true;detail?.replaceChildren();list?.replaceChildren();user('我的空间');root.AcademicMailReview?.expire();login.hidden=false;login.textContent='前往登录';login.href=loginHref();document.body.dataset.serviceState='expired';status.textContent=M.authNotice('auth',true);refresh.disabled=false;};
   refresh.addEventListener('click',load);load();
 })(globalThis);

@@ -14,6 +14,8 @@ import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
+from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 import uvicorn
 from playwright.sync_api import Error as PlaywrightError
@@ -71,7 +73,10 @@ def main():
                     if "Executable doesn't exist" not in str(error):
                         raise
                     browser = p.chromium.launch(headless=True, channel="chrome")
-                context = browser.new_context(viewport={"width": 1440, "height": 1100})
+                # The browser zone differs from the configured zone, as on a laptop set to another country.
+                zone = ZoneInfo(settings.timezone)
+                browser_zone = "America/New_York" if settings.timezone != "America/New_York" else "Asia/Seoul"
+                context = browser.new_context(viewport={"width": 1440, "height": 1100}, timezone_id=browser_zone)
                 page = context.new_page()
                 errors = []
                 local_requests = []
@@ -86,19 +91,34 @@ def main():
                 expect(page.get_by_role("heading", name="账号与同步", exact=True)).to_be_visible()
                 expect(page.get_by_role("button", name="＋ 登录 Google 账号")).to_be_disabled()
                 expect(page.get_by_role("button", name="学校网页登录")).to_be_visible()
+                # A periodic refresh keeps what the owner typed and what they opened on the account page.
+                site = page.get_by_label("Moodle 学校网址", exact=True)
+                site.fill("https://moodle.example.test")
+                page.get_by_text("学校禁用网页登录时：使用已有移动授权", exact=True).click()
+                page.get_by_role("heading", name="账号与同步", exact=True).click()
+                page.evaluate("window.__before=state.lastUpdated;document.dispatchEvent(new Event('visibilitychange'))")
+                page.wait_for_function("()=>state.lastUpdated!==window.__before&&!state.loading")
+                expect(site).to_have_value("https://moodle.example.test")
+                assert page.locator("details:has(> summary:text-is('学校禁用网页登录时：使用已有移动授权'))").evaluate("d=>d.open")
                 page.get_by_text("高级核对工具", exact=True).click()
                 expect(page.get_by_text("影子模式运行中", exact=False)).to_be_visible()
                 page.get_by_role("button", name="作业与截止", exact=False).click()
+                # The empty state names a page that exists.
+                expect(page.get_by_text("在“运行记录”中请求同步", exact=False)).to_be_visible()
                 page.get_by_role("button", name="＋ 新建事项").click()
                 page.get_by_label("事项标题", exact=True).fill("浏览器测试作业 <b>文本</b>")
                 page.get_by_label("课程", exact=True).fill("测试课程")
                 page.get_by_label("预计用时（分钟）").fill("60")
-                due = datetime.now() + timedelta(days=4)
-                page.get_by_label("来源截止 · 输入使用浏览器本地时区").fill(due.strftime("%Y-%m-%dT%H:%M"))
+                # Moodle says 23:59 in the configured zone; that is what must be stored.
+                due = (datetime.now(zone) + timedelta(days=4)).replace(hour=23, minute=59, second=0, microsecond=0)
+                page.get_by_label("来源截止 · " + settings.timezone + " 时间", exact=True).fill(due.strftime("%Y-%m-%dT%H:%M"))
                 page.get_by_role("button", name="保存事项", exact=True).click()
                 expect(page.get_by_role("dialog")).not_to_be_visible()
                 expect(page.get_by_role("button", name="浏览器测试作业 <b>文本</b>", exact=True)).to_be_visible()
+                assert datetime.fromisoformat(core.list_items()[0]["source_due_at"]) == due, core.list_items()[0]["source_due_at"]
+                expect(page.get_by_role("cell", name=re.compile("23:59$"))).to_be_visible()
                 page.get_by_role("button", name="编辑", exact=True).click()
+                expect(page.get_by_label("来源截止 · " + settings.timezone + " 时间", exact=True)).to_have_value(due.strftime("%Y-%m-%dT%H:%M"))
                 page.get_by_label("预计用时（分钟）").fill("75")
                 page.get_by_role("button", name="保存事项", exact=True).click()
                 expect(page.get_by_role("dialog")).not_to_be_visible()
@@ -114,14 +134,14 @@ def main():
                 assert core.list_items()[0]["scheduled_start"]
                 page.get_by_role("button", name="作业与截止", exact=False).click()
                 page.get_by_role("button", name="安排", exact=True).click()
-                start = (datetime.now() + timedelta(days=1)).replace(hour=10, minute=0)
+                start = (datetime.now(zone) + timedelta(days=1)).replace(hour=10, minute=0, second=0, microsecond=0)
                 end = start + timedelta(hours=1)
-                page.get_by_label("开始时间 · 浏览器本地时区", exact=True).fill(start.strftime("%Y-%m-%dT%H:%M"))
-                page.get_by_label("结束时间 · 浏览器本地时区", exact=True).fill(end.strftime("%Y-%m-%dT%H:%M"))
+                page.get_by_label("开始时间 · " + settings.timezone + " 时间", exact=True).fill(start.strftime("%Y-%m-%dT%H:%M"))
+                page.get_by_label("结束时间 · " + settings.timezone + " 时间", exact=True).fill(end.strftime("%Y-%m-%dT%H:%M"))
                 page.get_by_role("button", name="创建安排草稿", exact=True).click()
                 draft = page.locator(".draft").first
-                draft.get_by_label("开始 · 浏览器本地时区", exact=True).fill((start + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M"))
-                draft.get_by_label("结束 · 浏览器本地时区", exact=True).fill((end + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M"))
+                draft.get_by_label("开始 · " + settings.timezone + " 时间", exact=True).fill((start + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M"))
+                draft.get_by_label("结束 · " + settings.timezone + " 时间", exact=True).fill((end + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M"))
                 expect(draft.get_by_role("button", name="核对并确认", exact=True)).to_be_disabled()
                 draft.get_by_role("button", name="将调整保存为新草稿", exact=True).click()
                 expect(page.locator(".draft")).to_have_count(3)
@@ -129,7 +149,7 @@ def main():
                 page.get_by_role("button", name="确认这 1 项安排").click()
                 expect(page.get_by_role("dialog")).not_to_be_visible()
                 item = core.list_items()[0]
-                assert datetime.fromisoformat(item["scheduled_start"]).astimezone().hour == 12
+                assert datetime.fromisoformat(item["scheduled_start"]).astimezone(zone).hour == 12
                 page.get_by_role("button", name="作业与截止", exact=False).click()
                 page.get_by_role("button", name="编辑", exact=True).click()
                 core.update_item(item["id"], {"priority": 3}, item["version"])
@@ -190,6 +210,21 @@ def main():
                 context.set_offline(False)
                 page.get_by_role("button", name="↻ 刷新", exact=True).click()
                 expect(page.get_by_role("alert").filter(has_text="连接中断")).not_to_be_visible()
+                # The board's login link carries next=: signed in, it goes straight back to that board page.
+                page.goto(url + "/?next=" + quote("/board/tasks.html?range=week", safe=""))
+                page.wait_for_url(re.compile(r"/board/tasks\.html\?range=week"))
+                # Signed out, the owner logs in and lands on that board page (query kept), not on account settings.
+                page.goto(url + "/?page=config")
+                page.get_by_role("button", name="退出", exact=True).click()
+                expect(page.get_by_role("heading", name="欢迎回来", exact=True)).to_be_visible()
+                page.goto(url + "/?next=" + quote("/board/task.html?item=x-1", safe=""))
+                page.get_by_label("用户名", exact=True).fill("browser-owner")
+                page.get_by_label("密码", exact=True).fill("eight888")
+                page.get_by_role("button", name="登录工作台", exact=True).click()
+                page.wait_for_url(re.compile(r"/board/task\.html\?item=x-1$"))
+                # Only board pages are accepted as next=.
+                page.goto(url + "/?next=" + quote("https://example.test/board/index.html", safe=""))
+                expect(page.get_by_role("heading", name="账号与同步", exact=True)).to_be_visible()
                 remote_context = browser.new_context(viewport={"width": 390, "height": 844})
                 remote_page = remote_context.new_page()
                 requested = []

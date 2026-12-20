@@ -140,6 +140,16 @@ def test_brief_mode_wakes_once_per_day_and_only_with_content(fake):
     assert wake.decide(fake.url, TOKEN, state, mode='brief', now=180000)[0] is True  # a health problem is content
 
 
+def test_brief_mode_wakes_for_overdue_work_that_is_not_submitted(fake):
+    wake = wake_module()
+    overdue = [{'item_id': 'it-3', 'title': 'Lab report', 'due_at': '2026-12-04T22:00:00+00:00', 'hours_overdue': 6.0}]
+    fake.replies['morning_brief'] = brief(overdue=overdue, text='2026-12-05 学业早报\n已逾期未提交：\n- Lab report（无课程）已逾期 6.0 小时')
+    awake, context = wake.decide(fake.url, TOKEN, {}, mode='brief', now=1000)
+    assert awake and 'Lab report' in context
+    fake.replies['morning_brief'] = brief(health='未连接任何来源（Moodle 或邮箱），无法判断有没有截止')
+    assert wake.decide(fake.url, TOKEN, {}, mode='brief', now=1000)[0] is True  # "nothing connected" is not a quiet day
+
+
 def test_cli_prints_gate_line_and_never_the_token(fake, tmp_path):
     fake.replies['mail_feed'] = 'gateway says: bad token ' + TOKEN  # even an echoing server cannot leak it
     done = run_script(['--consumer', 'agent'], {'ACADEMIC_OS_MCP_URL': fake.url, 'ACADEMIC_OS_TOKEN': TOKEN}, tmp_path)

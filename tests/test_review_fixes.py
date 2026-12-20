@@ -187,15 +187,15 @@ def test_wake_gate_throttles_errors_and_unchanged_backlog():
     state, now = {}, 1_800_000_000
     error = {'error': 'business_api_error', 'http_status': 403}
     pages = iter([error, error, error])
-    assert wake.decide('u', 't', state, now)[0] is True
-    assert wake.decide('u', 't', state, now + 120) == (False, None)
-    assert wake.decide('u', 't', state, now + 7 * 3600)[0] is True
+    assert wake.decide('u', 't', state, now=now)[0] is True
+    assert wake.decide('u', 't', state, now=now +120) == (False, None)
+    assert wake.decide('u', 't', state, now=now +7 * 3600)[0] is True
     backlog = {'items': [{'key': 'k'}], 'cursor': 0, 'high_water': 3, 'health': {}}
     grown = {**backlog, 'high_water': 4}
     pages = iter([backlog, backlog, grown, grown, grown])
     state = {}
-    assert wake.decide('u', 't', state, now)[0] is True
-    assert wake.decide('u', 't', state, now + 120) == (False, None)  # same unacked backlog: let the last run finish
-    assert wake.decide('u', 't', state, now + 240)[0] is True  # new mail arrived
-    assert wake.decide('u', 't', state, now + 360) == (False, None)
-    assert wake.decide('u', 't', state, now + 240 + 31 * 60)[0] is True  # still unacked after 30 min: retry
+    assert wake.decide('u', 't', state, now=now)[0] is True
+    assert wake.decide('u', 't', state, now=now +120) == (False, None)  # same unacked backlog: let the last run finish
+    assert wake.decide('u', 't', state, now=now +240)[0] is True  # new mail arrived
+    assert wake.decide('u', 't', state, now=now +360) == (False, None)
+    assert wake.decide('u', 't', state, now=now +240 + 31 * 60)[0] is True  # still unacked after 30 min: retry

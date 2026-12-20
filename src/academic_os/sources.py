@@ -188,11 +188,16 @@ def collect_moodle(core):
         payload = json.loads(output)
     except json.JSONDecodeError:
         raise RuntimeError('moodle_collection_invalid_response') from None
-    core.ingest("moodle", payload["records"])
+    errors = payload.get("errors", [])
+    # Not even the account could be read (revoked token, site down): nothing here is a sync, so the source must
+    # keep its last real success and go stale instead of reporting "normal" with zero items.
+    unreadable = not payload.get("complete") and ("missing_userid" in errors or "moodle_collection_failed" in errors)
+    core.ingest("moodle", payload["records"], healthy=not unreadable)
     from . import reconcile
     reconcile.record(core, payload)
     if not payload.get("complete"):
-        core.source_health("moodle", False, "moodle_incomplete_snapshot", {"records": len(payload["records"]), "errors": payload.get("errors", [])})
+        core.source_health("moodle", False, "moodle_unreadable" if unreadable else "moodle_incomplete_snapshot",
+                           {"records": len(payload["records"]), "errors": errors})
     return {"records": len(payload["records"]), "complete": bool(payload.get("complete"))}
 
 

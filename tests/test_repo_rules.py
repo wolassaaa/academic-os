@@ -81,10 +81,46 @@ def test_pages_load_only_existing_local_assets(page):
 
 # --- CI coverage (were: test lists in DEVELOPER/ACCEPTANCE that drifted) ------------------------------------
 
-@pytest.mark.parametrize("script", sorted(p.name for p in (ROOT / "tests").iterdir()
-                                          if p.name.endswith(".test.cjs") or (re.search(r"browser.*\.py$", p.name) and not p.name.startswith("test_"))))
-def test_every_node_and_browser_check_runs_in_ci(script):
-    assert script in CI or ("*.test.cjs" in CI and script.endswith(".test.cjs")), f"{script} is not run by CI"
+def _ci_jobs():
+    """Job name -> its YAML text (jobs are the two-space keys under `jobs:`)."""
+    jobs, name = {}, None
+    for line in CI.split("\njobs:\n", 1)[1].splitlines():
+        match = re.match(r"^  ([\w-]+):\s*$", line)
+        if match:
+            name = match.group(1)
+            jobs[name] = ""
+        elif name:
+            jobs[name] += line + "\n"
+    return jobs
+
+
+CI_JOBS = _ci_jobs()
+CI_TRIGGERS = CI.split("\nconcurrency:", 1)[0]
+NODE_TESTS = sorted(p.name for p in (ROOT / "tests").iterdir() if p.name.endswith(".test.cjs"))
+BROWSER_CHECKS = sorted(p.name for p in (ROOT / "tests").iterdir()
+                        if re.search(r"browser.*\.py$", p.name) and not p.name.startswith("test_"))
+
+
+def test_node_tests_run_on_every_push():
+    assert NODE_TESTS and "*.test.cjs" in CI_JOBS["windows"] and "if:" not in CI_JOBS["windows"].split("steps:")[0]
+
+
+@pytest.mark.parametrize("script", BROWSER_CHECKS)
+def test_every_browser_check_runs_in_the_weekly_browser_job(script):
+    assert script in CI_JOBS["browser"], f"{script} is not run by CI"
+
+
+def test_browser_job_is_weekly_and_on_demand_only():
+    assert "workflow_dispatch:" in CI_TRIGGERS and re.search(r"schedule:\s*\n\s*- cron:", CI_TRIGGERS)
+    assert re.search(r"^    if: github\.event_name == 'workflow_dispatch' \|\| github\.event_name == 'schedule'$", CI_JOBS["browser"], re.M)
+    assert not any(script in text for script in BROWSER_CHECKS for job, text in CI_JOBS.items() if job != "browser")
+
+
+def test_moodle_watcher_runs_on_linux_with_the_lowest_python_and_only_pytest():
+    job = CI_JOBS["linux-watcher"]
+    assert "runs-on: ubuntu-latest" in job and "python-version: '3.11'" in job
+    assert "pytest -q tests/test_moodle_watch.py" in job
+    assert ".[dev]" not in job and "requirements" not in job  # the watcher must stay standard library only
 
 
 def test_ci_lints_every_python_script():

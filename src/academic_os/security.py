@@ -88,11 +88,14 @@ class Auth:
 
     def login(self, username, password, address, remote):
         now = time.time()
-        key = hashlib.sha256(f"{address}:{username}".encode()).hexdigest()
-        address_key = "address:" + hashlib.sha256(address.encode()).hexdigest()
+        # tailscale serve is a loopback proxy, so remote logins also arrive from 127.0.0.1.
+        # Separate counters keep failures on the remote port from ever locking the local workbench.
+        key = ("remote:" if remote else "local:") + hashlib.sha256(f"{address}:{username}".encode()).hexdigest()
+        # The per-address flood limit applies to the remote port only.
+        address_key = "address:remote:" + hashlib.sha256(address.encode()).hexdigest() if remote else None
         with self.db.transaction() as db:
             db.execute("DELETE FROM login_attempts WHERE window_start<?", (now - 900,))
-            address_attempt = db.execute("SELECT * FROM login_attempts WHERE key=?", (address_key,)).fetchone()
+            address_attempt = db.execute("SELECT * FROM login_attempts WHERE key=?", (address_key,)).fetchone() if address_key else None
             if address_attempt and address_attempt["failures"] >= 30:
                 raise PermissionError("Too many attempts; try again in 15 minutes")
             attempt = db.execute("SELECT * FROM login_attempts WHERE key=?", (key,)).fetchone()
@@ -105,7 +108,8 @@ class Auth:
                 count = attempt["failures"] + 1 if attempt and now - attempt["window_start"] < 900 else 1
                 started = attempt["window_start"] if count > 1 else now
                 db.execute("INSERT OR REPLACE INTO login_attempts VALUES(?,?,?)", (key, count, started))
-                db.execute("INSERT INTO login_attempts VALUES(?,1,?) ON CONFLICT(key) DO UPDATE SET failures=failures+1", (address_key, now))
+                if address_key:
+                    db.execute("INSERT INTO login_attempts VALUES(?,1,?) ON CONFLICT(key) DO UPDATE SET failures=failures+1", (address_key, now))
                 result = None
             else:
                 db.execute("DELETE FROM login_attempts WHERE key=?", (key,))

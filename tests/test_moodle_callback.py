@@ -1,8 +1,18 @@
 import json
 
 import httpx
+import pytest
 
 from academic_os.config import Settings
+
+
+@pytest.fixture(autouse=True)
+def verified_instance(monkeypatch):
+    """A running backend that proved it owns this data folder, on its configured port (the callback only ever sends
+    the token to such an instance; tests/test_ports_follow_runtime.py covers the other cases)."""
+    from academic_os import portable
+    monkeypatch.setattr(portable, 'running_instance', lambda config, **_: {'port': Settings.load(config).port,
+                                                                            'dashboard_port': None, 'agent_gateway_port': None})
 
 
 def test_callback_failure_is_reported_without_saving_token(tmp_path):

@@ -1,17 +1,19 @@
 # Hermes 跨机接入 Academic OS
 
-适用场景：Academic OS 在 A 机（Windows，保管邮件、令牌、事项），Hermes 在 B 机常驻运行。
+适用场景：Academic OS 在你的 Windows 电脑上（保管邮件、令牌、事项），Hermes 在另一台常开的机器上（下文叫“Hermes 主机”，可以是云电脑或云主机）。
 同机 stdio 接法见 [HERMES.md](HERMES.md)；跨机**不能**用那套配置，因为它只能连 `127.0.0.1`。
 
 ```
-B 机 Hermes ──HTTPS(tailnet)──> A 机 tailscale serve :8443 ──> 127.0.0.1:8767 /mcp（代理网关）──> 127.0.0.1:8765 业务 API
+Hermes 主机 ──HTTPS(tailnet)──> 你的电脑 tailscale serve :8443 ──> 127.0.0.1:8767 /mcp（代理网关）──> 127.0.0.1:8765 业务 API
 ```
 
 - 网关只开放 MCP 工具，**不开放管理 API**（8765 永远不经过代理）。
 - 网关不保存任何令牌。Hermes 带来的 Bearer 令牌会原样转给业务 API 校验，权限范围和 `token-revoke` 撤销都立即生效（网关只把校验结果缓存 30 秒）。
 - 网关是常驻的无状态 HTTP 服务，Hermes 不用再每次冷启动一个 EXE，网关或 Academic OS 重启后也不会出现“会话失效”。
 
-## A 机：Academic OS 一侧（约 5 分钟）
+下面写到 Hermes 行为的地方（`${VAR}` 展开、`/reload mcp`、cron 脚本的环境变量、`[SILENT]`）按 Hermes 官方 [MCP](https://hermesagent.com/docs/user-guide/features/mcp) 和 [Cron](https://hermesagent.com/docs/user-guide/features/cron) 文档核对，核对日期 2026-12-15。
+
+## 你的电脑：Academic OS 一侧（约 5 分钟）
 
 1. 退出正在运行的 Academic OS，在 `config.json` 里加两项（保留其他内容）：
 
@@ -25,13 +27,13 @@ B 机 Hermes ──HTTPS(tailnet)──> A 机 tailscale serve :8443 ──> 127
 
    Google Cloud 里的应用发布为 In production 之后，把第二项改成 `"production"`，7 天到期预警随之关闭。
 
-2. 签发一个给 B 机用的令牌，这一步会在终端里**明文打印一次**：
+2. 签发一个给 Hermes 用的令牌，这一步会在终端里**明文打印一次**：
 
    ```powershell
-   & 'C:/AcademicOS/AcademicOS.exe' --cli --config 'C:/AcademicOS/config.json' token --name hermes-remote --scopes read draft sync
+   .venv/Scripts/python.exe -m academic_os.cli --config config.json token --name hermes-remote --scopes read draft sync
    ```
 
-   把令牌直接复制到 B 机（见下文）。不要贴进聊天、截图或 Git。丢了就先退出 Academic OS，撤销后重签：`... token-revoke --name hermes-remote`。CLI 运行时会独占数据目录，Academic OS 开着的时候会提示 already running。
+   （便携版把 `.venv/Scripts/python.exe -m academic_os.cli` 换成 `AcademicOS.exe --cli`。）把令牌直接复制到 Hermes 主机（见下文）。不要贴进聊天、截图或 Git。丢了就先退出 Academic OS，撤销后重签：`... token-revoke --name hermes-remote`。CLI 运行时会独占数据目录，Academic OS 开着的时候会提示 already running。
 
 3. 启动 Academic OS。在本机确认网关在线，不带令牌应返回 401：
 
@@ -47,42 +49,43 @@ B 机 Hermes ──HTTPS(tailnet)──> A 机 tailscale serve :8443 ──> 127
    ```
 
    `status` 里应该只看到 `:8443 → 127.0.0.1:8767`，且这一项**没有** Funnel 标记。
-   B 机访问地址是 `https://<A机名>.<tailnet>.ts.net:8443/mcp`。关闭用 `tailscale serve --https=8443 off`。
+   Hermes 主机的访问地址是 `https://<你的电脑名>.<tailnet>.ts.net:8443/mcp`。关闭用 `tailscale serve --https=8443 off`。
 
-## B 机：Hermes 一侧（约 10 分钟）
+## Hermes 主机：Hermes 一侧（约 10 分钟）
 
-1. 存放令牌，两处都放：
-   - `~/.hermes/.env` 里加一行 `ACADEMIC_OS_TOKEN=<令牌>`，给 MCP 用；
-   - `~/.hermes/academic-os.json` 写入 `{"url": "https://<A机名>.<tailnet>.ts.net:8443/mcp", "token": "<令牌>"}`，给预检脚本用（cron 脚本的环境变量会被清空，所以单独放一份）。
-   在 Linux/WSL 上执行 `chmod 600 ~/.hermes/academic-os.json`。
+1. 令牌只放一处：`~/.hermes/.env` 里加一行 `ACADEMIC_OS_TOKEN=<令牌>`。MCP 连接和下面的预检脚本都从这里读，不要再在别的文件里存第二份明文。
 
-2. 在 `~/.hermes/config.yaml` 的 `mcp_servers` 里合并下面这段，先备份原文件：
+2. 在 `~/.hermes/config.yaml` 里合并下面两段，先备份原文件。`terminal.env_passthrough` 让 cron 预检脚本读到 `.env` 里的令牌（Hermes 会清理 cron 脚本的环境变量，只放行这里声明的名字）：
 
    ```yaml
    mcp_servers:
      academic-os:
-       url: "https://<A机名>.<tailnet>.ts.net:8443/mcp"
+       url: "https://<你的电脑名>.<tailnet>.ts.net:8443/mcp"
        headers:
          Authorization: "Bearer ${ACADEMIC_OS_TOKEN}"
        timeout: 30
        connect_timeout: 15
        tools:
          include: [health, summary, morning_brief, study_block_checkin, weekly_digest, list_items, get_item, list_tags, set_item_tags, list_mail, get_mail, mail_digest, mail_feed, acknowledge_mail_feed, list_conflicts, list_drafts, generate_plan, create_draft, sync]
+
+   terminal:
+     env_passthrough: [ACADEMIC_OS_TOKEN]
    ```
 
-   Hermes 文档只明确写了 `${VAR}` 在 catalog 清单和 OAuth 字段里可用，没有写 headers 里能不能用。如果 `/reload-mcp` 之后 `health` 返回 401，就把 `${ACADEMIC_OS_TOKEN}` 换成令牌原文（同时注意 config.yaml 的文件权限）。
+   已经有 `terminal:` 段的话，把 `env_passthrough` 加进原来那段，不要写第二个 `terminal:`。Hermes 连接 MCP 服务器时会从环境变量（包括 `~/.hermes/.env`）展开 `command`、`args`、`url`、`headers` 里的 `${VAR}`。
 
-3. 执行 `/reload-mcp`，让 Hermes 调一次 `health`。看到 `worker_online: true` 和 `authorizations`，才算接入成功。
+3. 执行 `/reload mcp`，让 Hermes 调一次 `health`。看到 `worker_online: true` 和 `authorizations`，才算接入成功。如果返回 401，先检查 `.env` 里的变量名是不是 `ACADEMIC_OS_TOKEN`，再确认这个令牌没有被 `token-revoke`。
 
-4. 把 `scripts/hermes/academic_os_wake.py` 复制到 `~/.hermes/scripts/`，先手动跑一遍：
+4. 放预检脚本。用仓库里的通用版 `scripts/agent/academic_os_wake.py`（`agent-kit --output` 生成的接入包里也有一份 `wake/academic_os_wake.py`）。Hermes 的 `--script` 只能是 `~/.hermes/scripts/` 里的一个文件，不能带参数，所以地址和 consumer 写进配置文件：
 
    ```bash
-   python ~/.hermes/scripts/academic_os_wake.py
+   cp academic_os_wake.py ~/.hermes/scripts/academic_os_wake.py
+   mkdir -p ~/.academic-os-agent
+   printf '%s\n' '{"url": "https://<你的电脑名>.<tailnet>.ts.net:8443/mcp", "consumer": "hermes"}' > ~/.academic-os-agent/config.json
+   ACADEMIC_OS_TOKEN="$(grep '^ACADEMIC_OS_TOKEN=' ~/.hermes/.env | cut -d= -f2-)" python3 ~/.hermes/scripts/academic_os_wake.py --check
    ```
 
-   最后一行应该是 `{"wakeAgent": true, "context": "..."}` 或 `{"wakeAgent": false}`。
-
-   这个 Hermes 专用版保持不变，已有部署不用改。也可以换成不绑定 Agent 的通用版 `scripts/agent/academic_os_wake.py`（`agent-kit --output` 生成的接入包里也有）：同名复制到 `~/.hermes/scripts/`，输出格式相同，cron 命令不用改。区别是通用版从 `~/.academic-os-agent/config.json` 读 `{"url": …, "token": …, "consumer": "hermes"}`（不是 `~/.hermes/academic-os.json`），状态文件也放在那个目录，另外多了 `--check` 和早报预检 `--mode brief`。详见 [CLOUD-AGENT.md](CLOUD-AGENT.md#预检没有新内容时不唤醒模型)。
+   `config.json` 里没有令牌；令牌由 Hermes 从 `.env` 传给脚本（第 2 步的 `env_passthrough`），手动试跑时像上面这样从 `.env` 临时读一次，不用把令牌敲进命令历史。`--check` 打印 `ok: ...` 后，再不带 `--check` 跑一次，最后一行应该是 `{"wakeAgent": true, "context": "..."}` 或 `{"wakeAgent": false}`。状态文件放在 `~/.academic-os-agent/`。脚本的完整说明见 [CLOUD-AGENT.md](CLOUD-AGENT.md#预检没有新内容时不唤醒模型)。
 
 5. 建两个 cron 任务。`--deliver` 填你平时收 Hermes 消息的渠道；在聊天里创建时可以用 `origin`。
 
@@ -99,6 +102,8 @@ B 机 Hermes ──HTTPS(tailnet)──> A 机 tailscale serve :8443 ──> 127
    EOF
    )" --script academic_os_wake.py --name academic-os-mail --deliver <渠道>
    ```
+
+   Hermes 只在回复里有 `[SILENT]` 时不投递；写成别的词（例如 OpenClaw 用的 `NO_REPLY`）会原样发给你。
 
    **每日早报**：
 
@@ -123,9 +128,9 @@ B 机 Hermes ──HTTPS(tailnet)──> A 机 tailscale serve :8443 ──> 127
 ## 已知取舍
 
 - cron 的回复要等整轮运行结束才送达，而确认（ack）发生在运行过程中。如果 Hermes 的投递渠道本身失败了，这批邮件在 Hermes 这边就算已读；原文仍完整保存在 Academic OS，看板和每日邮件简报里都能查到。
-- 第一次接入时 `mail_feed` 会从历史第一封读起，积压可能有几百封。只想从现在开始的话，由你本人在 A 机决定，执行一次“跳到最新”：在 B 机让 Hermes 调 `mail_feed` 查出 `high_water`，再用 `acknowledge_mail_feed(cursor=high_water, expected_cursor=0)` 确认。Hermes 不应该自己做这一步。
+- 第一次接入时 `mail_feed` 会从历史第一封读起，积压可能有几百封。只想从现在开始的话，由你本人决定，执行一次“跳到最新”：让 Hermes 调 `mail_feed` 查出 `high_water`，再用 `acknowledge_mail_feed(cursor=high_water, expected_cursor=0)` 确认。Hermes 不应该自己做这一步。
 
 ## 撤销
 
-A 机：先退出 Academic OS，执行 `token-revoke --name hermes-remote`，把 `agent_gateway_port` 改回 0，再执行 `tailscale serve --https=8443 off`。
-B 机：删除 `academic-os` 这个 MCP 条目、两个 cron 任务和 `academic-os.json`。
+你的电脑：先退出 Academic OS，执行 `token-revoke --name hermes-remote`，把 `agent_gateway_port` 改回 0，再执行 `tailscale serve --https=8443 off`。
+Hermes 主机：删除 `academic-os` 这个 MCP 条目、两个 cron 任务、`.env` 里的 `ACADEMIC_OS_TOKEN` 和 `~/.academic-os-agent/`。

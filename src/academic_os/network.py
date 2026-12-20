@@ -43,7 +43,7 @@ def select_google_route(candidates, exclude=()):
             except httpx.HTTPError as exc:
                 last = exc
         _routes.pop(key, None)
-        raise httpx.ConnectError('Google network unavailable') from last
+        raise httpx.ConnectError('Google network unavailable', request=httpx.Request('GET', PROBE_URL)) from last
 
 
 class GoogleHTTP:
@@ -126,7 +126,24 @@ def windows_google_proxy():
         return None
 
 
+def _error_target(error):
+    """'google', 'school' (any other site, e.g. Moodle), or None when the error carries no request."""
+    try:
+        host = (error.request.url.host or '').lower()
+    except (AttributeError, RuntimeError):  # httpx raises RuntimeError when no request is attached
+        return None
+    google = host == 'google.com' or host.endswith(('.google.com', '.googleapis.com', '.googleusercontent.com')) or host == 'googleapis.com'
+    return 'google' if google else 'school'
+
+
 def connection_error_message(error):
+    # Moodle is a direct connection (no proxy): a school-site error never sends the student to Google.
+    if _error_target(error) == 'school' and isinstance(error, httpx.HTTPError):
+        if isinstance(error, httpx.TimeoutException):
+            return '连接学校网站超时。请确认学校网址正确、这台电脑能打开学校 Moodle，稍后再点重试。'
+        if isinstance(error, (httpx.ConnectError, httpx.ProxyError)):
+            return '暂时连不上学校网站。请确认学校网址正确、这台电脑能打开学校 Moodle，然后点击重试。'
+        return '学校网站没有正常响应。请确认学校网址正确、学校 Moodle 能正常打开，稍后再试。'
     if isinstance(error, httpx.TimeoutException):
         return '连接超时。程序会自动检测 Google 代理与网络，网络恢复后可重新登录；学校服务请稍后重试。'
     if isinstance(error, (httpx.ConnectError, httpx.ProxyError)):

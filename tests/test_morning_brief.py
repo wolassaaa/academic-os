@@ -48,6 +48,7 @@ def test_brief_lists_today_blocks_deadlines_mail_and_missed_checkins(tmp_path):
 
 def test_quiet_day_is_short(tmp_path):
     core = hub(tmp_path)
+    core.ingest("moodle", [])  # one successful read: without it the brief cannot call the day quiet
     brief = morning_brief(core)
     lines = brief["text"].splitlines()
     assert lines[-1] == "今天没有学习块，72 小时内没有截止。" and len(lines) <= 3  # date, maybe a health line, the quiet line
@@ -55,6 +56,7 @@ def test_quiet_day_is_short(tmp_path):
 
 def test_health_problems_lead_the_brief(tmp_path, monkeypatch):
     core = hub(tmp_path)
+    core.ingest("moodle", [])
     health = core.health()
     health.update(worker_online=False, authorizations=[{"account_id": "main", "state": "reauthorization_required"}])
     monkeypatch.setattr(core, "health", lambda: health)

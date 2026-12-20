@@ -1,6 +1,6 @@
 # 开发者说明
 
-从源码运行、命令、检查和打包。普通用户用便携版即可，见 [README](../README.md)。
+从源码运行、命令、检查和打包。目前没有公开的发布包，所有人都从源码运行；首次连接的顺序见 [README](../README.md)。
 
 ## 架构一句话
 
@@ -22,7 +22,7 @@ Google 授权、Windows 服务的真实安装与重启、第二台电脑和公�
 
 ## 检查
 
-要跑的命令见仓库根目录的 [AGENTS.md](../AGENTS.md)，CI（`.github/workflows/ci.yml`）跑的是同一套，外加 Playwright 浏览器回归。以前写在文档里的规则（只绑 127.0.0.1、模型禁用、令牌默认权限、看板不用 CDN、vendor 哈希、换行符等）现在都是 `tests/test_repo_rules.py` 里的测试。
+要跑的命令见仓库根目录的 [AGENTS.md](../AGENTS.md)，CI（`.github/workflows/ci.yml`）每次推送在 Windows 上跑同一套，另在 Ubuntu + Python 3.11 上只跑 `tests/test_moodle_watch.py`（脚本只用标准库）。工作台已冻结，Playwright 浏览器回归改成每周一次和手动触发（`workflow_dispatch`）。测试通过 `tests/conftest.py` 使用内存 keyring，子进程一碰 keyring 就报错，不会读写真实的 Windows 凭据管理器。浏览器回归脚本是独立运行的，不经过 conftest，所以它们建工作台时都传入内存凭据（`tests/test_keyring_isolation.py` 检查这一点）。以前写在文档里的规则（只绑 127.0.0.1、模型禁用、令牌默认权限、看板不用 CDN、vendor 哈希、换行符等）现在都是 `tests/test_repo_rules.py` 里的测试。
 
 ## 常用 CLI
 
@@ -37,7 +37,7 @@ Google 授权、Windows 服务的真实安装与重启、第二台电脑和公�
 | `secret <名字>` | 把凭据隐藏输入写进 Windows 凭据管理器 |
 | `backup` / `restore` | 停机备份与恢复，见 [运维文档](OPERATIONS.md) |
 | `import-legacy` | 一次性导入旧版数据 |
-| `kpi` / `replay` | 只读 KPI 周报，见 [KPI](KPI.md)；学期回放，见 [REPLAY](REPLAY.md) |
+| `kpi` | 只读 KPI 周报（已冻结），见 [KPI](KPI.md) |
 | `shadow` / `cutover` | 影子模式与切换到 live |
 | `package <zip>` | 打白名单源码包 |
 
@@ -54,9 +54,9 @@ Google 授权、Windows 服务的真实安装与重启、第二台电脑和公�
 ## 用户文档
 
 - 连接：[账号连接](CONNECTIONS.md) · [自建 Google OAuth 客户端](GOOGLE-AUTH-RELEASE.md)
-- 使用：[手机和 iPad：“现在”页](NOW-PAGE.md) · [KPI 周报](KPI.md) · [学期回放](REPLAY.md) · [演示数据](DEMO.md)
-- Agent：[云电脑 Agent](CLOUD-AGENT.md) · [Hermes 接入](HERMES.md) · [Hermes 远程](HERMES-REMOTE.md)
+- 使用：[手机和 iPad：“现在”页](NOW-PAGE.md) · [KPI 周报（冻结）](KPI.md) · [演示数据](DEMO.md)
+- Agent：[只盯 Moodle 的脚本](MUSE.md) · [云电脑 Agent](CLOUD-AGENT.md) · [Hermes 接入](HERMES.md) · [Hermes 远程](HERMES-REMOTE.md)
 - 部署与运维：[部署与 HTTPS 网关](DEPLOYMENT.md) · [备份、恢复与迁移](OPERATIONS.md) · [便携版](PORTABLE.md)
-- 发布：[v1.0 发布说明](RELEASE-v1.0.md) · [升级/回滚演练](DRILL-v1.0.md) · [路线](ROADMAP.md)
+- 发布（暂停）：[v1.0 发布说明草稿](RELEASE-v1.0.md) · [升级/回滚演练](DRILL-v1.0.md) · [路线](ROADMAP.md)
 
 设计过程中的规格、迭代记录、验收台账和计划已从仓库删除（git 历史里仍可查），原因和实验数据见 PR 说明。
